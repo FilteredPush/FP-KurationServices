@@ -9,9 +9,9 @@ doi:10.5281/zenodo.3533267
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.3533267.svg)](https://doi.org/10.5281/zenodo.3533267)
 
 
-# Version 2.0.0
+# Version 2.0.0 (in development)
 
-Version 2.0.0 brings the library up to date: Java 17, current releases of its dependencies, and the
+Version 2.0.0, in development as 2.0.0-SNAPSHOT and not yet released, brings the library up to date: Java 17, current releases of its dependencies, and the
 current releases of the FilteredPush and Kurator libraries it builds on (kurator-ffdq 4, ffdq-api 3,
 event_date_qc 3.2, sci_name_qc 1.3, geo_ref_qc 2.2).  Services whose remote back ends are gone were removed,
 and the others moved to the current interfaces of their back ends.  It is not a drop-in replacement for 1.x:
@@ -51,13 +51,15 @@ of those services.  To build offline, use `mvn install -DskipTests`.
 
 # Include using maven
 
-Available in Maven Central.
+The latest release, 1.1.8, is available in Maven Central:
 
     <dependency>
         <groupId>org.filteredpush</groupId>
         <artifactId>FP-KurationServices</artifactId>
-        <version>2.0.0</version>
+        <version>1.1.8</version>
     </dependency>
+
+Version 2.0.0 is not yet released: build and install 2.0.0-SNAPSHOT locally (`mvn clean install`) to use it.
 
 # Developer deployment
 
