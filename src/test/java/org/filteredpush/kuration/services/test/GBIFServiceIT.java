@@ -20,9 +20,9 @@ import org.junit.Test;
  * @author mole
  *
  */
-public class GBIFServiceTest {
+public class GBIFServiceIT {
 
-	private static final Log logger = LogFactory.getLog(GBIFServiceTest.class);
+	private static final Log logger = LogFactory.getLog(GBIFServiceIT.class);
 
 	
 	private SciNameServiceParent service;

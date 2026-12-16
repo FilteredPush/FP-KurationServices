@@ -9,9 +9,9 @@ import org.apache.commons.logging.LogFactory;
 import org.filteredpush.kuration.services.sciname.WoRMSService;
 import org.filteredpush.kuration.util.CurationComment;
 
-public class WoRMSServiceTest {
+public class WoRMSServiceIT {
 
-	private static final Log logger = LogFactory.getLog(WoRMSServiceTest.class);
+	private static final Log logger = LogFactory.getLog(WoRMSServiceIT.class);
 	private WoRMSService service;
 	
 	@Before
@@ -35,9 +35,10 @@ public class WoRMSServiceTest {
 		service.validateScientificName(name, author);
 		logger.debug(service.getCorrectedScientificName() + " " + service.getCorrectedAuthor() + " " + service.getCurationStatus());
 		assertEquals(name,service.getCorrectedScientificName());
-		assertEquals(author,service.getCorrectedAuthor());
+		// As of 2026 Dec, WoRMS gives the authorship with initials.
+		assertEquals("E. H. Vokes, 1988",service.getCorrectedAuthor());
 		assertEquals("urn:lsid:marinespecies.org:taxname:404020",service.getGUID());
-		assertEquals(CurationComment.CORRECT, service.getCurationStatus());
+		assertEquals(CurationComment.CURATED, service.getCurationStatus());
 		
 		// Make sure that a second call with a different name doesn't retain information from the first call.
 		name = "Murex scolopax";
@@ -66,16 +67,17 @@ public class WoRMSServiceTest {
 		service.validateScientificName(name, author);
 		logger.debug(service.getCorrectedScientificName() + " " + service.getCorrectedAuthor() + " " + service.getCurationStatus());
 		assertEquals(CurationComment.CURATED.toString(), service.getCurationStatus().toString());
-		assertEquals(name,service.getCorrectedScientificName());
-		assertEquals("(Broderip & Sowerby, 1829)",service.getCorrectedAuthor());
+		// As of 2026 Dec, the Global Names verifier corrects the spelling to balthica, and WoRMS gives the
+		// authorship without parentheses and with Sowerby's initials.
+		assertEquals("Macoma balthica inconspicua",service.getCorrectedScientificName());
+		assertEquals("Broderip & G. B. Sowerby I, 1829",service.getCorrectedAuthor());
 		
+		// As of 2026 Dec, WoRMS has no subspecies of Bullia digitalis.
 		name = "Bullia digitalis sulcata";
 		author = "Reeve";
 		service.validateScientificName(name, author);
 		logger.debug(service.getCorrectedScientificName() + " " + service.getCorrectedAuthor() + " " + service.getCurationStatus());
-		assertEquals(CurationComment.CURATED.toString(), service.getCurationStatus().toString());
-		assertEquals(name,service.getCorrectedScientificName());
-		assertEquals("Reeve, 1846",service.getCorrectedAuthor());
+		assertEquals(CurationComment.UNABLE_CURATED.toString(), service.getCurationStatus().toString());
 		
 		// Make sure we aren't trying to treat binomial as a trinomial
 		name = "Murex ruthae";
@@ -116,7 +118,10 @@ public class WoRMSServiceTest {
 		service.validateScientificName(name, author);
 		logger.debug(service.getCorrectedScientificName() + " " + service.getCorrectedAuthor() + " " + service.getCurationStatus());
 		// NOTE: either the fuzzy matching or the WoRMS data has improvied, this case is now returning the correct result.
-		assertTrue(service.getCorrectedScientificName().equals("Limea lata"));
+		// assertTrue(service.getCorrectedScientificName().equals("Limea lata"));
+		// As of 2026 Dec, the WoRMS fuzzy match is to the original combination, Limaea bronniana var. lata Dall, 1886.
+		assertEquals("Limaea bronniana var. lata", service.getCorrectedScientificName());
+		assertEquals(CurationComment.CURATED, service.getCurationStatus());
 		
 		// assertFalse(service.getCorrectedScientificName().equals("Limea lata"));
 		

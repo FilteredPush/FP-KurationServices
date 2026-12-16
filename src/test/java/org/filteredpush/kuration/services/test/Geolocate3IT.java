@@ -13,7 +13,7 @@ import org.junit.Test;
  * @author mole
  *
  */
-public class Geolocate3Test {
+public class Geolocate3IT {
 
 	GeoLocate3 geolocate3 = null;
 	

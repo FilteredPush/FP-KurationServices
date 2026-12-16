@@ -3,14 +3,10 @@ package org.filteredpush.kuration.services.test;
 import org.filteredpush.kuration.interfaces.IInternalDateValidationService;
 import org.filteredpush.kuration.services.InternalDateValidationService;
 import org.filteredpush.kuration.util.CurationComment;
-import org.joda.time.DateMidnight;
-import org.joda.time.Interval;
-import org.joda.time.format.DateTimeFormat;
-import org.joda.time.format.DateTimeFormatter;
-import org.joda.time.format.DateTimeFormatterBuilder;
-import org.joda.time.format.DateTimeParser;
-import org.joda.time.format.ISODateTimeFormat;
+import org.filteredpush.qc.date.LocalDateInterval;
 import org.junit.Test;
+
+import java.time.LocalDate;
 
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -21,7 +17,7 @@ import static org.junit.Assert.fail;
 /**
  * Created by tianhong on 10/22/14.
  */
-public class InternalDateValidationServiceTest {
+public class InternalDateValidationServiceIT {
     private IInternalDateValidationService internalDateValidationService = new InternalDateValidationService();
 
 
@@ -109,22 +105,16 @@ public class InternalDateValidationServiceTest {
 		String collector = "J. F. Rock";
 		
 		InternalDateValidationService service = new InternalDateValidationService();
-        DateMidnight eventDate = null;
-        DateTimeFormatter format = ISODateTimeFormat.date();
-        DateTimeParser[] parsers = {
-                DateTimeFormat.forPattern("yyyy/MM/dd").getParser(),
-                ISODateTimeFormat.date().getParser()
-        };
-        DateTimeFormatter formatter = new DateTimeFormatterBuilder().append( null, parsers ).toFormatter();
+        LocalDate eventDate = null;
 
         try{
-            eventDate = DateMidnight.parse("1904/01/01", formatter);
+            eventDate = LocalDate.of(1904, 1, 1);
 		    assertTrue(service.checkWithAuthorHarvard(eventDate, collector));
         } catch (Exception e) {
         	// NOTE: Jena parsing of a URL that redirects fails with a non-helpful error message.
         	// java.lang.AssertionError: Unexpected exception org.xml.sax.SAXParseException; systemId: http://kiki.huh.harvard.edu/databases/rdfgen.php?query=agent&name=J.%20F.%20Rock; lineNumber: 1; columnNumber: 50; White spaces are required between publicId and systemId.
         	//	at org.junit.Assert.fail(Assert.java:93)
-        	//	at org.filteredpush.kuration.services.test.InternalDateValidationServiceTest.testValidateDateHUHBotanists(InternalDateValidationServiceTest.java:124)
+        	//	at org.filteredpush.kuration.services.test.InternalDateValidationServiceIT.testValidateDateHUHBotanists(InternalDateValidationServiceIT.java:124)
         	// If test fails with this message, the service is redirecting (currently http to https).
         	fail("Unexpected exception " + e.getMessage());
         }
@@ -137,7 +127,7 @@ public class InternalDateValidationServiceTest {
         try{
 		    service = new InternalDateValidationService();
 		    assertEquals(null, service.checkWithAuthorHarvard(eventDate, "Not A Name, Test"));
-            eventDate = DateMidnight.parse("1804/01/01", formatter);
+            eventDate = LocalDate.of(1804, 1, 1);
         } catch (Exception e) {
         	fail("Unexpected exception " + e.getMessage());
         }
@@ -154,14 +144,14 @@ public class InternalDateValidationServiceTest {
 		// 1884-1962
 		String collector = "J. F. Rock";
 		InternalDateValidationService service = new InternalDateValidationService();
-		Interval test = service.lookUpHarvardBotanist(collector);
-		assertEquals(1884,test.getStart().getYear());
-		assertEquals(1962,test.getEnd().getYear());
+		LocalDateInterval test = service.lookUpHarvardBotanist(collector);
+		assertEquals(1884,test.getStartDate().getYear());
+		assertEquals(1962,test.getEndDate().getYear());
 		collector = "J.F. Rock";
 		service = new InternalDateValidationService();
 		test = service.lookUpHarvardBotanist(collector);
-		assertEquals(1884,test.getStart().getYear());
-		assertEquals(1962,test.getEnd().getYear());
+		assertEquals(1884,test.getStartDate().getYear());
+		assertEquals(1962,test.getEndDate().getYear());
 	}
 	
 	// Service no longer available.

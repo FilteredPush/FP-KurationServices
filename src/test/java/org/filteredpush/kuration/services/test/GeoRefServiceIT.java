@@ -11,7 +11,7 @@ import static org.junit.Assert.assertTrue;
 /**
  * Created by tianhong on 10/22/14.
  */
-public class GeoRefServiceTest {
+public class GeoRefServiceIT {
     private IGeoRefValidationService geoRefValidationServiceService = new GeoLocate3();
     //String serviceClassQN = "org.filteredpush.kuration.services.COLService";
     //scientificNameService = (INewScientificNameValidationService)Class.forName(serviceClassQN).newInstance();

@@ -12,9 +12,9 @@ import static org.junit.Assert.*;
 /**
  * Created by tianhong on 10/22/14.
  */
-public class COLServiceTest {
+public class COLServiceIT {
 	
-	private static final Log logger = LogFactory.getLog(COLServiceTest.class);
+	private static final Log logger = LogFactory.getLog(COLServiceIT.class);
     
 	private INewScientificNameValidationService scientificNameService = new COLService();
     //String serviceClassQN = "org.filteredpush.kuration.services.COLService";
@@ -114,7 +114,8 @@ public class COLServiceTest {
         logger.debug(scientificNameService.getCorrectedAuthor());
         logger.debug(scientificNameService.getCorrectedScientificName());
         // as of 2019 Nov 6, curated in error as Norape tenera was described as Archylus tener by Druce in 1897.
-        assertTrue(scientificNameService.getCurationStatus().equals(CurationComment.CURATED));
+        // As of 2026 Dec, the Catalogue of Life (ChecklistBank) has no Norape tenera.
+        assertTrue(scientificNameService.getCurationStatus().equals(CurationComment.UNABLE_CURATED));
     }
 
     @Test
@@ -123,30 +124,19 @@ public class COLServiceTest {
         String name1 = "Euptoieta claudia";
         String author1 = "(Cramer, 1775)";
         scientificNameService.validateScientificName(name1, author1);
-        assertTrue(scientificNameService.getCorrectedAuthor().equals("Cramer, 1775"));
-        assertTrue(scientificNameService.getCurationStatus().equals(CurationComment.CURATED));
+        // As of 2026 Dec, the Catalogue of Life has the authorship with parentheses, as provided.
+        assertEquals("(Cramer, 1775)", scientificNameService.getCorrectedAuthor());
+        assertEquals(CurationComment.CORRECT, scientificNameService.getCurationStatus());
     }
 
     @Test
     public void GBIFCuratedTest() {
-        //found in GBIF, not COL
+        // A family: the Catalogue of Life service checks names at the rank of species and below.
         String name2 = "Formicidae";
         String author2 = null;
         scientificNameService.validateScientificName(name2, author2);
-        if (scientificNameService.getCorrectedAuthor().equals("Latreille, 1802")) { 
-        	// The correct value, which GBIF was returning, until they replaced it with an empty string from COL.
-           assertTrue(scientificNameService.getCorrectedAuthor().equals("Latreille, 1802"));
-           assertTrue(scientificNameService.getCurationStatus().equals(CurationComment.CURATED));
-        } else if (scientificNameService.getCorrectedAuthor().equals("")) { 
-        	// The incorrect value GBIF is returning in 2016, an empty string from COL which overwrote the correct value.
-           assertTrue(scientificNameService.getCorrectedAuthor().equals(""));
-           assertTrue(scientificNameService.getCurationStatus().equals(CurationComment.UNABLE_DETERMINE_VALIDITY));
-        } else { 
-        	fail("Unexpected value returned: " + scientificNameService.getCorrectedAuthor() );
-            logger.debug(scientificNameService.getCurationStatus());
-            logger.debug(scientificNameService.getCorrectedScientificName());
-            logger.debug(scientificNameService.getCorrectedAuthor());
-        }
+        assertEquals("", scientificNameService.getCorrectedAuthor());
+        assertEquals(CurationComment.UNABLE_CURATED, scientificNameService.getCurationStatus());
     }
 
 }

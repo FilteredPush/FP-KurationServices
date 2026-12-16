@@ -12,8 +12,8 @@ import org.junit.Test;
 import edu.harvard.mcz.nametools.ICNafpAuthorNameComparator;
 import edu.harvard.mcz.nametools.ICZNAuthorNameComparator;
 
-public class SciNameServiceParentTest {
-	private static final Log logger = LogFactory.getLog(SciNameServiceParentTest.class);
+public class SciNameServiceParentIT {
+	private static final Log logger = LogFactory.getLog(SciNameServiceParentIT.class);
 	
 	private SciNameServiceParent service;
 

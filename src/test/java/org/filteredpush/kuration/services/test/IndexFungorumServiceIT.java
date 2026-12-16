@@ -17,9 +17,9 @@ import org.junit.Test;
  * @author mole
  *
  */
-public class IndexFungorumServiceTest {
+public class IndexFungorumServiceIT {
 
-	private static final Log logger = LogFactory.getLog(IndexFungorumServiceTest.class);
+	private static final Log logger = LogFactory.getLog(IndexFungorumServiceIT.class);
 
 	private SciNameServiceParent service;
 	

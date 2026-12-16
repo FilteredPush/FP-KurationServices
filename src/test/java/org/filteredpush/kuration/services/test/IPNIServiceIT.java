@@ -17,9 +17,9 @@ import org.junit.Test;
  * @author mole
  *
  */
-public class IPNIServiceTest {
+public class IPNIServiceIT {
 	
-	private static final Log logger = LogFactory.getLog(IPNIServiceTest.class);
+	private static final Log logger = LogFactory.getLog(IPNIServiceIT.class);
 
 	private IPNIService service;
 	
@@ -73,13 +73,12 @@ public class IPNIServiceTest {
 		assertEquals(author,service.getCorrectedAuthor());
 		assertEquals(scientificName,service.getCorrectedScientificName());	
 		
-		// A non-plant name
+		// A non-plant name: found by the Global Names verifier (Sclerobunus Banks, 1893), but not in IPNI.
 		service.validateScientificName("Sclerobunus", "");
 		logger.debug(service.getCurationStatus().toString());
 		logger.debug(service.getCorrectedScientificName());
-		assertEquals(CurationComment.CURATED,service.getCurationStatus());
-		assertEquals("Banks, 1893",service.getCorrectedAuthor());
-		assertEquals("Sclerobunus",service.getCorrectedScientificName());	
+		assertEquals(CurationComment.UNABLE_CURATED,service.getCurationStatus());
+		assertEquals("",service.getCorrectedScientificName());	
 			
 	}
 	
