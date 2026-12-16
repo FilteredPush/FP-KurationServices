@@ -1,6 +1,6 @@
 /**  DateValidator.java
  *
- * Copyright 2016 President and Fellows of Harvard College
+ * Copyright 2016-2026 President and Fellows of Harvard College
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,83 +16,107 @@
  */
 package org.filteredpush.kuration.validators;
 
-import java.util.*;
+import java.util.HashMap;
+import java.util.Map;
 
-import org.datakurator.data.provenance.BaseRecord;
-import org.datakurator.data.provenance.CurationStage;
-import org.datakurator.data.provenance.GlobalContext;
-import org.datakurator.data.provenance.NamedContext;
-import org.filteredpush.kuration.data.DateFragment;
-import org.kurator.akka.data.CurationStep;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
+import org.datakurator.ffdq.annotations.ActedUpon;
+import org.datakurator.ffdq.annotations.Amendment;
+import org.datakurator.ffdq.annotations.Consulted;
+import org.datakurator.ffdq.annotations.Dimension;
+import org.datakurator.ffdq.annotations.Measure;
+import org.datakurator.ffdq.annotations.Specification;
+import org.datakurator.ffdq.annotations.Validation;
+import org.datakurator.ffdq.api.DQResponse;
+import org.datakurator.ffdq.api.result.AmendmentValue;
+import org.datakurator.ffdq.api.result.CompletenessValue;
+import org.datakurator.ffdq.api.result.ComplianceValue;
+import org.datakurator.ffdq.api.result.NumericalValue;
+import org.datakurator.ffdq.model.ResultState;
+import org.filteredpush.kuration.data.DateFragment;
+import org.filteredpush.kuration.data.DateFragment.Stage;
 import org.filteredpush.kuration.util.CurationComment;
-import org.filteredpush.qc.date.DateUtils;
-import org.datakurator.data.provenance.*;
+import org.filteredpush.qc.date.TimeExtractionException;
+import org.filteredpush.qc.date.util.DateUtils;
+import org.kurator.akka.data.CurationStep;
 
 
 /**
+ * Tests of the consistency of the Darwin Core Event terms of a record.
+ *
+ * The tests are static methods returning ffdq-api {@link DQResponse} objects, annotated
+ * with the kurator-ffdq annotations. {@link #validateEventConsistencyWithContext} runs them
+ * in pre-enhancement, enhancement and post-enhancement stages and returns the results
+ * in a {@link DateFragment}.
+ *
+ * For the BDQ (TDWG Biodiversity Data Quality) Tests of the Event terms, see event_date_qc's DwCEventDQ.
+ *
  * @author mole
  *
  */
 public class DateValidator {
-	
+
 	private static final Log logger = LogFactory.getLog(DateValidator.class);
 
-	private static String getActorName() {
-		return "Event date validator";
-	}
+	private static final String EVENT_DATE_EMPTY = "dwc:eventDate does not contain a value.";
 
-
-	public static BaseRecord validateEventConsistencyWithContext(String recordId, String eventDate, String year, String month,
+	/**
+	 * Run the date tests on the Event terms of a record: the measures and validations,
+	 * then, if dwc:eventDate is empty, an attempt to fill it in from the other terms,
+	 * then the measures and validations again on the amended values.
+	 *
+	 * @param recordId an identifier for the record
+	 * @param eventDate the dwc:eventDate value
+	 * @param year the dwc:year value
+	 * @param month the dwc:month value
+	 * @param day the dwc:day value
+	 * @param startDayOfYear the dwc:startDayOfYear value
+	 * @param endDayOfYear the dwc:endDayOfYear value
+	 * @param eventTime the dwc:eventTime value
+	 * @param verbatimEventDate the dwc:verbatimEventDate value
+	 * @return the record, with the results of each stage and any amended values.
+	 */
+	public static DateFragment validateEventConsistencyWithContext(String recordId, String eventDate, String year, String month,
 																 String day, String startDayOfYear, String endDayOfYear,
 																 String eventTime, String verbatimEventDate) {
 
-		// Initialize
 		DateFragment record = new DateFragment(recordId, eventDate, year, month, day, startDayOfYear, endDayOfYear,
 				eventTime, verbatimEventDate);
 
-		GlobalContext globalContext = new GlobalContext(DateValidator.class.getSimpleName(), DateValidator.getActorName());
-		record.setGlobalContext(globalContext);
-
-		// Start pre enhancement stage
-		record.startStage(CurationStage.PRE_ENHANCEMENT);
-
-		checkEventDateCompleteness(record);
-		checkContainsEventTime(record);
-		checkDurationInSeconds(record);
-
-		validateConsistencyWithAtomicParts(record);
-		validateVerbatimEventDate(record);
-		validateConsistencyWithEventTime(record);
-		validateSpecificToDay(record);
-		validateSpecificToMonth(record);
-		validateSpecificToYear(record);
-		validateSpecificToDecade(record);
-
-		// Start enhancement stage
-		record.startStage(CurationStage.ENHANCEMENT);
+		runMeasuresAndValidations(record, Stage.PRE_ENHANCEMENT);
 
 		if (DateUtils.isEmpty(record.getEventDate())) {
-			fillInFromAtomicParts(record);
+			DQResponse<AmendmentValue> fillIn = amendmentEventDateFromAtomicParts(record.getEventDate(),
+					record.getVerbatimEventDate(), record.getStartDayOfYear(), record.getEndDayOfYear(),
+					record.getYear(), record.getMonth(), record.getDay());
+			record.addResult(Stage.ENHANCEMENT, "eventDateFromAtomicParts", fillIn);
+			if (fillIn.getResultState().equals(ResultState.FILLED_IN)) {
+				record.applyAmendment(fillIn.getValue().getObject());
+			}
 		}
 
-		// Start post enhancement stage
-		record.startStage(CurationStage.POST_ENHANCEMENT);
-
-		checkEventDateCompleteness(record);
-		checkContainsEventTime(record);
-		checkDurationInSeconds(record);
-
-		validateConsistencyWithAtomicParts(record);
-		validateVerbatimEventDate(record);
-		validateConsistencyWithEventTime(record);
-		validateSpecificToDay(record);
-		validateSpecificToMonth(record);
-		validateSpecificToYear(record);
-		validateSpecificToDecade(record);
+		runMeasuresAndValidations(record, Stage.POST_ENHANCEMENT);
 
 		return record;
+	}
+
+	private static void runMeasuresAndValidations(DateFragment record, Stage stage) {
+		String eventDate = record.getEventDate();
+		record.addResult(stage, "eventDateIsNotEmpty", measureEventDateCompleteness(eventDate));
+		record.addResult(stage, "eventDateContainsEventTime", measureEventDateContainsTime(eventDate));
+		record.addResult(stage, "durationInSeconds", measureEventDateDurationInSeconds(eventDate));
+
+		record.addResult(stage, "eventDateIsConsistent", validationEventDateConsistentWithAtomicParts(eventDate,
+				record.getStartDayOfYear(), record.getEndDayOfYear(), record.getYear(), record.getMonth(), record.getDay()));
+		record.addResult(stage, "checkVerbatimEventDate", validationEventDateConsistentWithVerbatim(eventDate,
+				record.getVerbatimEventDate()));
+		record.addResult(stage, "eventDateIsConsistentWithEventTime", validationEventDateConsistentWithEventTime(eventDate,
+				record.getEventTime()));
+		record.addResult(stage, "eventDateSpecificToDay", validationEventDateSpecificToDay(eventDate));
+		record.addResult(stage, "eventDateSpecificToMonthScale", validationEventDateSpecificToMonthScale(eventDate));
+		record.addResult(stage, "eventDateSpecificToYearScale", validationEventDateSpecificToYearScale(eventDate));
+		record.addResult(stage, "eventDateSpecificToDecadeScale", validationEventDateSpecificToDecadeScale(eventDate));
 	}
 
 	/*
@@ -100,60 +124,64 @@ public class DateValidator {
 	 *
 	 */
 
-	private static void checkContainsEventTime(DateFragment record) {
-		FieldContext fields = new FieldContext();
-		fields.setActedUpon("eventDate");
-		fields.setConsulted("eventTime");
-
-		NamedContext eventDateContainsEventTime = new NamedContext("eventDateContainsEventTime", fields);
-		Measure m = record.assertMeasure(eventDateContainsEventTime);
-
-		if (!DateUtils.isEmpty(record.getEventDate())) {
-			if (DateUtils.containsTime(record.getEventDate())) {
-				m.complete("dwc:eventDate contains eventTime");
-			} else {
-				m.incomplete("dwc:eventDate does not contain eventTime");
-			}
+	@Measure(dimension = Dimension.COMPLETENESS, label = "EVENTDATE_COMPLETENESS", description = "Does dwc:eventDate contain a value?")
+	@Specification("INTERNAL_PREREQUISITES_NOT_MET never; COMPLETE if dwc:eventDate is not empty, otherwise NOT_COMPLETE.")
+	public static DQResponse<CompletenessValue> measureEventDateCompleteness(@ActedUpon("dwc:eventDate") String eventDate) {
+		DQResponse<CompletenessValue> result = new DQResponse<>();
+		result.setResultState(ResultState.RUN_HAS_RESULT);
+		if (DateUtils.isEmpty(eventDate)) {
+			result.setValue(CompletenessValue.NOT_COMPLETE);
+			result.addComment(EVENT_DATE_EMPTY);
 		} else {
-			m.prereqUnmet("dwc:eventDate does not contain a value.");
+			result.setValue(CompletenessValue.COMPLETE);
+			result.addComment("dwc:eventDate does contain a value.");
 		}
+		return result;
 	}
 
-	private static void checkEventDateCompleteness(DateFragment record) {
-		FieldContext fields = new FieldContext();
-		fields.setActedUpon("eventDate");
-
-		NamedContext eventDateIsNotEmpty = new NamedContext("eventDateIsNotEmpty", fields);
-		Measure m = record.assertMeasure(eventDateIsNotEmpty);
-
-		if (DateUtils.isEmpty(record.getEventDate())) {
-			m.incomplete("dwc:eventDate does not contain a value.");
+	@Measure(dimension = Dimension.COMPLETENESS, label = "EVENTDATE_CONTAINS_EVENTTIME", description = "Does dwc:eventDate contain a time?")
+	@Specification("INTERNAL_PREREQUISITES_NOT_MET if dwc:eventDate is empty; COMPLETE if dwc:eventDate contains a time, otherwise NOT_COMPLETE.")
+	public static DQResponse<CompletenessValue> measureEventDateContainsTime(@ActedUpon("dwc:eventDate") String eventDate) {
+		DQResponse<CompletenessValue> result = new DQResponse<>();
+		if (DateUtils.isEmpty(eventDate)) {
+			result.setResultState(ResultState.INTERNAL_PREREQUISITES_NOT_MET);
+			result.addComment(EVENT_DATE_EMPTY);
 		} else {
-			m.complete("dwc:eventDate does contain a value.");
+			result.setResultState(ResultState.RUN_HAS_RESULT);
+			if (DateUtils.containsTime(eventDate)) {
+				result.setValue(CompletenessValue.COMPLETE);
+				result.addComment("dwc:eventDate contains eventTime");
+			} else {
+				result.setValue(CompletenessValue.NOT_COMPLETE);
+				result.addComment("dwc:eventDate does not contain eventTime");
+			}
 		}
+		return result;
 	}
 
-	private static void checkDurationInSeconds(DateFragment record) {
-		FieldContext fields = new FieldContext();
-		fields.setActedUpon("eventDate");
-
-		NamedContext durationInSeconds = new NamedContext("durationInSeconds", fields);
-		Measure m = record.assertMeasure(durationInSeconds);
-
-		// Assert a measure (number of seconds in this event date)
-		long duration = DateUtils.measureDurationSeconds(record.getEventDate());
-
-		if (!DateUtils.isEmpty(record.getEventDate())) {
-			if (duration > 0) {
-				m.complete(Collections.singletonMap("durationInSeconds", Long.toString(duration)),
-						"Number of seconds in this dwc:eventDate");
-			} else {
-				m.incomplete(Collections.singletonMap("durationInSeconds", Long.toString(duration)),
-						"dwc:eventDate does not contain an interval of time");
-			}
+	@Measure(dimension = Dimension.RESOLUTION, label = "EVENTDATE_DURATIONINSECONDS", description = "What is the duration of dwc:eventDate in seconds?")
+	@Specification("INTERNAL_PREREQUISITES_NOT_MET if dwc:eventDate is empty or its duration cannot be determined; otherwise RUN_HAS_RESULT with the duration of dwc:eventDate in seconds.")
+	public static DQResponse<NumericalValue> measureEventDateDurationInSeconds(@ActedUpon("dwc:eventDate") String eventDate) {
+		DQResponse<NumericalValue> result = new DQResponse<>();
+		if (DateUtils.isEmpty(eventDate)) {
+			result.setResultState(ResultState.INTERNAL_PREREQUISITES_NOT_MET);
+			result.addComment(EVENT_DATE_EMPTY);
 		} else {
-			m.prereqUnmet("dwc:eventDate does not contain a value.");
+			try {
+				long duration = DateUtils.measureDurationSeconds(eventDate);
+				result.setResultState(ResultState.RUN_HAS_RESULT);
+				result.setValue(new NumericalValue(duration));
+				if (duration > 0) {
+					result.addComment("Number of seconds in this dwc:eventDate");
+				} else {
+					result.addComment("dwc:eventDate does not contain an interval of time");
+				}
+			} catch (TimeExtractionException e) {
+				result.setResultState(ResultState.INTERNAL_PREREQUISITES_NOT_MET);
+				result.addComment("Unable to determine the duration of dwc:eventDate: " + e.getMessage());
+			}
 		}
+		return result;
 	}
 
 	/*
@@ -161,357 +189,185 @@ public class DateValidator {
 	 *
 	 */
 
-	private static void validateSpecificToDecade(DateFragment record) {
-		NamedContext specificToDecadeScale = new NamedContext("eventDateSpecificToDecadeScale",
-				new FieldContext("eventDate"));
-
-		Validation v = record.assertValidation(specificToDecadeScale);
-
-		if (!DateUtils.isEmpty(record.getEventDate())) {
-			if (DateUtils.specificToDecadeScale(record.getScopeTestValue())) {
-				v.compliant("dwc:eventDate specifies a duration of a decade or less.");
-			} else {
-				v.nonCompliant("dwc:eventDate does not specify a duration of a decade or less.");
-			}
+	@Validation(label = "EVENTDATE_SPECIFIC_TO_DECADE", description = "Does dwc:eventDate specify a duration of a decade or less?")
+	@Specification("INTERNAL_PREREQUISITES_NOT_MET if dwc:eventDate is empty; COMPLIANT if dwc:eventDate specifies a duration of a decade or less, otherwise NOT_COMPLIANT.")
+	public static DQResponse<ComplianceValue> validationEventDateSpecificToDecadeScale(@ActedUpon("dwc:eventDate") String eventDate) {
+		DQResponse<ComplianceValue> result = new DQResponse<>();
+		if (DateUtils.isEmpty(eventDate)) {
+			result.setResultState(ResultState.INTERNAL_PREREQUISITES_NOT_MET);
+			result.addComment(EVENT_DATE_EMPTY);
 		} else {
-			v.prereqUnmet("dwc:eventDate does not contain a value.");
+			compliance(result, DateUtils.specificToDecadeScale(eventDate),
+					"dwc:eventDate specifies a duration of a decade or less.",
+					"dwc:eventDate does not specify a duration of a decade or less.");
 		}
+		return result;
 	}
 
-	private static void validateSpecificToYear(DateFragment record) {
-		NamedContext specificToYearScale = new NamedContext("eventDateSpecificToYearScale",
-				new FieldContext("eventDate"));
-
-		Validation v = record.assertValidation(specificToYearScale);
-
-		if (!DateUtils.isEmpty(record.getEventDate())) {
-			if (DateUtils.specificToYearScale(record.getScopeTestValue())) {
-				v.compliant("dwc:eventDate specifies a duration of a year or less.");
-			} else {
-				v.nonCompliant("dwc:eventDate does not specify a duration of a year or less.");
-			}
+	@Validation(label = "EVENTDATE_SPECIFIC_TO_YEAR", description = "Does dwc:eventDate specify a duration of a year or less?")
+	@Specification("INTERNAL_PREREQUISITES_NOT_MET if dwc:eventDate is empty; COMPLIANT if dwc:eventDate specifies a duration of a year or less, otherwise NOT_COMPLIANT.")
+	public static DQResponse<ComplianceValue> validationEventDateSpecificToYearScale(@ActedUpon("dwc:eventDate") String eventDate) {
+		DQResponse<ComplianceValue> result = new DQResponse<>();
+		if (DateUtils.isEmpty(eventDate)) {
+			result.setResultState(ResultState.INTERNAL_PREREQUISITES_NOT_MET);
+			result.addComment(EVENT_DATE_EMPTY);
 		} else {
-			v.prereqUnmet("dwc:eventDate does not contain a value.");
+			compliance(result, DateUtils.specificToYearScale(eventDate),
+					"dwc:eventDate specifies a duration of a year or less.",
+					"dwc:eventDate does not specify a duration of a year or less.");
 		}
+		return result;
 	}
 
-	private static void validateSpecificToMonth(DateFragment record) {
-		NamedContext specificToMonthScale = new NamedContext("eventDateSpecificToMonthScale",
-				new FieldContext("eventDate"));
-
-		Validation v = record.assertValidation(specificToMonthScale);
-
-		if (!DateUtils.isEmpty(record.getEventDate())) {
-			if (DateUtils.specificToMonthScale(record.getScopeTestValue())) {
-				v.compliant("dwc:eventDate specifies a duration of a month or less.");
-			} else {
-				v.nonCompliant("dwc:eventDate does not specify a duration of a month or less.");
-			}
+	@Validation(label = "EVENTDATE_SPECIFIC_TO_MONTH", description = "Does dwc:eventDate specify a duration of a month or less?")
+	@Specification("INTERNAL_PREREQUISITES_NOT_MET if dwc:eventDate is empty; COMPLIANT if dwc:eventDate specifies a duration of a month or less, otherwise NOT_COMPLIANT.")
+	public static DQResponse<ComplianceValue> validationEventDateSpecificToMonthScale(@ActedUpon("dwc:eventDate") String eventDate) {
+		DQResponse<ComplianceValue> result = new DQResponse<>();
+		if (DateUtils.isEmpty(eventDate)) {
+			result.setResultState(ResultState.INTERNAL_PREREQUISITES_NOT_MET);
+			result.addComment(EVENT_DATE_EMPTY);
 		} else {
-			v.prereqUnmet("dwc:eventDate does not contain a value.");
+			compliance(result, DateUtils.specificToMonthScale(eventDate),
+					"dwc:eventDate specifies a duration of a month or less.",
+					"dwc:eventDate does not specify a duration of a month or less.");
 		}
+		return result;
 	}
 
-	private static void validateSpecificToDay(DateFragment record) {
-		NamedContext eventDateSpecificToDay = new NamedContext("eventDateSpecificToDay",
-				new FieldContext("eventDate"));
-
-		Validation v = record.assertValidation(eventDateSpecificToDay);
-
-		if (!DateUtils.isEmpty(record.getEventDate())) {
-			if (DateUtils.specificToDay(record.getScopeTestValue())) {
-				v.compliant("dwc:eventDate specifies a duration of a day or less.");
-			} else {
-				v.nonCompliant("dwc:eventDate does not specify a duration of a day or less.");
-			}
+	@Validation(label = "EVENTDATE_SPECIFIC_TO_DAY", description = "Does dwc:eventDate specify a duration of a day or less?")
+	@Specification("INTERNAL_PREREQUISITES_NOT_MET if dwc:eventDate is empty; COMPLIANT if dwc:eventDate specifies a duration of a day or less, otherwise NOT_COMPLIANT.")
+	public static DQResponse<ComplianceValue> validationEventDateSpecificToDay(@ActedUpon("dwc:eventDate") String eventDate) {
+		DQResponse<ComplianceValue> result = new DQResponse<>();
+		if (DateUtils.isEmpty(eventDate)) {
+			result.setResultState(ResultState.INTERNAL_PREREQUISITES_NOT_MET);
+			result.addComment(EVENT_DATE_EMPTY);
 		} else {
-			v.prereqUnmet("dwc:eventDate does not contain a value.");
+			compliance(result, DateUtils.specificToDay(eventDate),
+					"dwc:eventDate specifies a duration of a day or less.",
+					"dwc:eventDate does not specify a duration of a day or less.");
 		}
+		return result;
 	}
 
-	private static void validateConsistencyWithEventTime(DateFragment record) {
-		FieldContext fields = new FieldContext();
-		fields.setActedUpon("eventDate");
-		fields.setConsulted("eventTime");
-
-		NamedContext eventDateIsConsistentWithEventTime = new NamedContext("eventDateIsConsistentWithEventTime", fields);
-		Validation v = record.assertValidation(eventDateIsConsistentWithEventTime);
-
-		if (!DateUtils.isEmpty(record.getEventDate())) {
-			if (!DateUtils.isEmpty(record.getEventTime())) {
-				boolean isConsistent = DateUtils.extractZuluTime(record.getEventDate()).equals(
-						DateUtils.extractZuluTime("1970-01-10T" + record.getEventTime()));
-
-				if (!isConsistent) {
-					v.nonCompliant("dwc:eventDate is not consistent with eventTime");
-				} else {
-					v.compliant("dwc:eventDate is consistent with eventTime",
-							"([" + record.getEventTime() + "]<>[" + record.getEventDate() + "]");
-				}
-			} else {
-				v.prereqUnmet("dwc:eventTime does not contain a value.");
-			}
+	@Validation(label = "EVENTDATE_CONSISTENT_WITH_EVENTTIME", description = "Is the time in dwc:eventDate consistent with dwc:eventTime?")
+	@Specification("INTERNAL_PREREQUISITES_NOT_MET if dwc:eventDate or dwc:eventTime is empty; COMPLIANT if the time in dwc:eventDate is the same as dwc:eventTime, otherwise NOT_COMPLIANT.")
+	public static DQResponse<ComplianceValue> validationEventDateConsistentWithEventTime(
+			@ActedUpon("dwc:eventDate") String eventDate,
+			@Consulted("dwc:eventTime") String eventTime) {
+		DQResponse<ComplianceValue> result = new DQResponse<>();
+		if (DateUtils.isEmpty(eventDate)) {
+			result.setResultState(ResultState.INTERNAL_PREREQUISITES_NOT_MET);
+			result.addComment(EVENT_DATE_EMPTY);
+		} else if (DateUtils.isEmpty(eventTime)) {
+			result.setResultState(ResultState.INTERNAL_PREREQUISITES_NOT_MET);
+			result.addComment("dwc:eventTime does not contain a value.");
 		} else {
-			v.prereqUnmet("dwc:eventDate does not contain a value.");
+			String dateTime = DateUtils.extractZuluTime(eventDate);
+			boolean isConsistent = dateTime != null && dateTime.equals(DateUtils.extractZuluTime("1970-01-10T" + eventTime));
+			compliance(result, isConsistent,
+					"dwc:eventDate is consistent with eventTime ([" + eventTime + "]<>[" + eventDate + "])",
+					"dwc:eventDate is not consistent with eventTime");
 		}
+		return result;
 	}
 
-	private static void validateVerbatimEventDate(DateFragment record) {
-		FieldContext fields = new FieldContext();
-		fields.setActedUpon("eventDate");
-		fields.setConsulted("verbatimEventDate");
-
-		NamedContext checkVerbatimEventDate = new NamedContext("checkVerbatimEventDate", fields);
-		Validation v = record.assertValidation(checkVerbatimEventDate);
-
-		if (!DateUtils.isEmpty(record.getEventDate())) {
-			if (!DateUtils.isEmpty(record.getVerbatimEventDate())) {
-				String extractedVerbatimDate = DateUtils.createEventDateFromParts(record.getVerbatimEventDate(), null, null,
-						null, null, null);
-
-				if (extractedVerbatimDate != null && record.getEventDate().trim().equals(extractedVerbatimDate.trim())) {
-					v.compliant("dwc:verbatimEventDate parses to the same value as dwc:eventDate.");
-				} else {
-					v.nonCompliant("dwc:verbatimEventDate does not parse to the same value as dwc:eventDate " +
-							"([" + extractedVerbatimDate + "]<>[" + record.getEventDate() + "]). ");
-				}
-			} else {
-				v.prereqUnmet("dwc:verbatimEventDate does not contain a value.");
-			}
+	@Validation(label = "EVENTDATE_CONSISTENT_WITH_VERBATIMEVENTDATE", description = "Does dwc:verbatimEventDate parse to the same value as dwc:eventDate?")
+	@Specification("INTERNAL_PREREQUISITES_NOT_MET if dwc:eventDate or dwc:verbatimEventDate is empty; COMPLIANT if dwc:verbatimEventDate parses to the value of dwc:eventDate, otherwise NOT_COMPLIANT.")
+	public static DQResponse<ComplianceValue> validationEventDateConsistentWithVerbatim(
+			@ActedUpon("dwc:eventDate") String eventDate,
+			@Consulted("dwc:verbatimEventDate") String verbatimEventDate) {
+		DQResponse<ComplianceValue> result = new DQResponse<>();
+		if (DateUtils.isEmpty(eventDate)) {
+			result.setResultState(ResultState.INTERNAL_PREREQUISITES_NOT_MET);
+			result.addComment(EVENT_DATE_EMPTY);
+		} else if (DateUtils.isEmpty(verbatimEventDate)) {
+			result.setResultState(ResultState.INTERNAL_PREREQUISITES_NOT_MET);
+			result.addComment("dwc:verbatimEventDate does not contain a value.");
 		} else {
-			v.prereqUnmet("dwc:eventDate does not contain a value.");
+			String extractedVerbatimDate = DateUtils.createEventDateFromParts(verbatimEventDate, null, null, null, null, null);
+			compliance(result, extractedVerbatimDate != null && eventDate.trim().equals(extractedVerbatimDate.trim()),
+					"dwc:verbatimEventDate parses to the same value as dwc:eventDate.",
+					"dwc:verbatimEventDate does not parse to the same value as dwc:eventDate " +
+							"([" + extractedVerbatimDate + "]<>[" + eventDate + "]). ");
 		}
+		return result;
 	}
 
-	private static void validateConsistencyWithAtomicParts(DateFragment record) {
-		FieldContext fields = new FieldContext();
-		fields.setActedUpon("eventDate");
-		fields.setConsulted("startDayOfYear", "endDayOfYear", "year", "month", "day");
-
-		NamedContext eventDateIsConsistent = new NamedContext("eventDateIsConsistent", fields);
-		Validation v = record.assertValidation(eventDateIsConsistent);
-
-		if (!DateUtils.isEmpty(record.getEventDate())) {
-			if (DateUtils.isConsistent(record.getEventDate(), record.getStartDayOfYear(), record.getEndDayOfYear(),
-					record.getYear(), record.getMonth(), record.getDay())) {
-				v.compliant("dwc:eventDate is consistent with atomic parts");
-				record.setScopeTestValue(record.getEventDate());
-			} else {
-				v.nonCompliant("dwc:eventDate is not consistent with atomic parts (${context.fieldsActedUpon} <>" +
-						" ${context.fieldsConsulted})");
-			}
+	@Validation(label = "EVENTDATE_CONSISTENT_WITH_ATOMIC_PARTS", description = "Is dwc:eventDate consistent with dwc:year, dwc:month, dwc:day, dwc:startDayOfYear and dwc:endDayOfYear?")
+	@Specification("INTERNAL_PREREQUISITES_NOT_MET if dwc:eventDate is empty; COMPLIANT if dwc:eventDate is consistent with the atomic parts, otherwise NOT_COMPLIANT.")
+	public static DQResponse<ComplianceValue> validationEventDateConsistentWithAtomicParts(
+			@ActedUpon("dwc:eventDate") String eventDate,
+			@Consulted("dwc:startDayOfYear") String startDayOfYear,
+			@Consulted("dwc:endDayOfYear") String endDayOfYear,
+			@Consulted("dwc:year") String year,
+			@Consulted("dwc:month") String month,
+			@Consulted("dwc:day") String day) {
+		DQResponse<ComplianceValue> result = new DQResponse<>();
+		if (DateUtils.isEmpty(eventDate)) {
+			result.setResultState(ResultState.INTERNAL_PREREQUISITES_NOT_MET);
+			result.addComment(EVENT_DATE_EMPTY);
 		} else {
-			v.prereqUnmet("dwc:eventDate does not contain a value.");
+			compliance(result, DateUtils.isConsistent(eventDate, startDayOfYear, endDayOfYear, year, month, day),
+					"dwc:eventDate is consistent with atomic parts",
+					"dwc:eventDate is not consistent with atomic parts (" + eventDate + " <> [" + startDayOfYear + "]["
+							+ endDayOfYear + "][" + year + "][" + month + "][" + day + "])");
 		}
+		return result;
 	}
 
 	/*
-	 * Improvements
+	 * Amendments
 	 *
 	 */
 
-	private static void fillInFromAtomicParts(DateFragment record) {
-		FieldContext fields = new FieldContext();
-		fields.setActedUpon("eventDate");
-		fields.setConsulted("verbatimEventDate", "startDayOfYear", "endDayOfYear", "year", "month", "day");
-
-		NamedContext eventDateFromAtomicParts = new NamedContext("eventDateFromAtomicParts", fields);
-		Improvement i = record.assertImprovement(eventDateFromAtomicParts);
-
-		if (DateUtils.isEmpty(record.getYear()) && DateUtils.isEmpty(record.getVerbatimEventDate()) ) {
-			i.prereqUnmet("dwc:year and dwc:verbatimEventDate do not contain values.",
-					"Event does not specify an identifiable date or date range.");
+	@Amendment(label = "EVENTDATE_FROM_ATOMIC_PARTS", description = "Fill in an empty dwc:eventDate from dwc:verbatimEventDate and the atomic parts.")
+	@Specification("INTERNAL_PREREQUISITES_NOT_MET if dwc:eventDate is not empty, or if dwc:year and dwc:verbatimEventDate are both empty; "
+			+ "FILLED_IN dwc:eventDate if a date or date range can be constructed from dwc:verbatimEventDate, dwc:startDayOfYear, dwc:endDayOfYear, "
+			+ "dwc:year, dwc:month and dwc:day; otherwise NOT_AMENDED.")
+	public static DQResponse<AmendmentValue> amendmentEventDateFromAtomicParts(
+			@ActedUpon("dwc:eventDate") String eventDate,
+			@Consulted("dwc:verbatimEventDate") String verbatimEventDate,
+			@Consulted("dwc:startDayOfYear") String startDayOfYear,
+			@Consulted("dwc:endDayOfYear") String endDayOfYear,
+			@Consulted("dwc:year") String year,
+			@Consulted("dwc:month") String month,
+			@Consulted("dwc:day") String day) {
+		DQResponse<AmendmentValue> result = new DQResponse<>();
+		if (!DateUtils.isEmpty(eventDate)) {
+			result.setResultState(ResultState.INTERNAL_PREREQUISITES_NOT_MET);
+			result.addComment("dwc:eventDate contains a value.");
+		} else if (DateUtils.isEmpty(year) && DateUtils.isEmpty(verbatimEventDate)) {
+			result.setResultState(ResultState.INTERNAL_PREREQUISITES_NOT_MET);
+			result.addComment("dwc:year and dwc:verbatimEventDate do not contain values.");
+			result.addComment("Event does not specify an identifiable date or date range.");
 		} else {
-			String newEventDate = DateUtils.createEventDateFromParts(record.getVerbatimEventDate(),
-					record.getStartDayOfYear(), record.getEndDayOfYear(),
-					record.getYear(), record.getMonth(), record.getDay());
-
-			if (newEventDate!=null) {
-				i.fillIn(Collections.singletonMap("eventDate", newEventDate),
-						"Constructed event date from atomic parts.");
-				record.setScopeTestValue(newEventDate);
+			String newEventDate = DateUtils.createEventDateFromParts(verbatimEventDate, startDayOfYear, endDayOfYear,
+					year, month, day);
+			if (newEventDate != null) {
+				result.setResultState(ResultState.FILLED_IN);
+				Map<String, String> values = new HashMap<>();
+				values.put("dwc:eventDate", newEventDate);
+				result.setValue(new AmendmentValue(values));
+				result.addComment("Constructed event date from atomic parts.");
 			} else {
-				i.prereqUnmet("Unable to construct an event date from atomic parts.");
+				result.setResultState(ResultState.NOT_AMENDED);
+				result.addComment("Unable to construct an event date from atomic parts.");
 			}
 		}
+		return result;
 	}
 
-//	public static BaseRecord validateEventConsistencyWithContext(String eventDate, String year, String month,
-//																 String day, String startDayOfYear, String endDayOfYear,
-//																 String eventTime, String verbatimEventDate) {
-//		Map<String,String> initialValues = new HashMap<String,String>();
-//		initialValues.put("eventDate", eventDate);
-//		initialValues.put("year", year);
-//		initialValues.put("month", month);
-//		initialValues.put("day", day);
-//		initialValues.put("startDayOfYear", startDayOfYear);
-//		initialValues.put("eventTime", eventTime);
-//		initialValues.put("verbatimEventDate", verbatimEventDate);
-//
-//		GlobalContext globalContext = new GlobalContext(DateValidator.class.getSimpleName(), DateValidator.getActorName());
-//		BaseRecord result = new BaseRecord(initialValues, globalContext);
-//		String scopeTestValue = null;
-//
-//		NamedContext eventDateIsNotEmpty = new NamedContext("eventDateIsNotEmpty",
-//				Collections.singletonList("eventDate"));
-//
-//		if (DateUtils.isEmpty(eventDate)) {
-//			result.update(eventDateIsNotEmpty, CurationStatus.NOT_COMPLETE,
-//					"dwc:eventDate does not contain a value.");
-//
-//			if (DateUtils.isEmpty(year) && DateUtils.isEmpty(verbatimEventDate) ) {
-//				result.update(eventDateIsNotEmpty, CurationStatus.DATA_PREREQUISITES_NOT_MET,
-//						"dwc:year and dwc:verbatimEventDate do not contain values.",
-//						"Event does not specify an identifiable date or date range.");
-//			} else {
-//				NamedContext eventDateFromAtomicParts = new NamedContext("eventDateFromAtomicParts",
-//						Collections.singletonList("eventDate"), Arrays.asList("verbatimEventDate", "startDayOfYear",
-//						"endDayOfYear", "year", "month", "day"));
-//
-//				String newEventDate = DateUtils.createEventDateFromParts(verbatimEventDate, startDayOfYear,
-//						endDayOfYear, year, month, day);
-//
-//				if (newEventDate!=null) {
-//					result.update(eventDateFromAtomicParts, "eventDate", newEventDate, CurationStatus.FILLED_IN,
-//							"Constructed event date from atomic parts.");
-//					scopeTestValue = newEventDate;
-//				} else {
-//					result.update(eventDateFromAtomicParts, CurationStatus.DATA_PREREQUISITES_NOT_MET,
-//							"Unable to construct an event date from atomic parts.");
-//				}
-//			}
-//		} else {
-//			result.update(eventDateIsNotEmpty, CurationStatus.COMPLETE,
-//					"dwc:eventDate does contain a value.");
-//
-//			NamedContext eventDateIsConsistent = new NamedContext("eventDateIsConsistent",
-//					Collections.singletonList("eventDate"), Arrays.asList("startDayOfYear", "endDayOfYear", "year",
-//					"month", "day"));
-//
-//			if (DateUtils.isConsistent(eventDate, startDayOfYear, endDayOfYear, year, month, day)) {
-//				result.update(eventDateIsConsistent, CurationStatus.COMPLIANT, "dwc:eventDate is consistent with atomic parts");
-//				scopeTestValue = eventDate;
-//			} else {
-//				result.update(eventDateIsConsistent, CurationStatus.NOT_COMPLIANT,
-//						"dwc:eventDate is not consistent with atomic parts (" + eventDate + " <> [" + startDayOfYear +
-//								"][" + endDayOfYear + "][" + year + "][" + month + "][" + day + "])");
-//			}
-//		}
-//
-//		// TODO: Add internal prerequisites not met cases
-//		if (!DateUtils.isEmpty(verbatimEventDate)) {
-//			NamedContext checkVerbatimEventDate = new NamedContext("checkVerbatimEventDate",
-//					Collections.singletonList("eventDate"), Arrays.asList("verbatimEventDate"));
-//
-//			String extractedVerbatimDate = DateUtils.createEventDateFromParts(verbatimEventDate, null, null, null,
-//					null, null);
-//
-//			if (eventDate.trim().equals(extractedVerbatimDate.trim())) {
-//				result.update(checkVerbatimEventDate, CurationStatus.COMPLIANT,
-//						"dwc:verbatimEventDate parses to the same value as dwc:eventDate.");
-//			} else {
-//				result.update(checkVerbatimEventDate, CurationStatus.NOT_COMPLIANT,
-//						"dwc:verbatimEventDate does not parse to the same value as dwc:eventDate " +
-//								"(["+ extractedVerbatimDate + "]<>["+ eventDate +"]). ");
-//			}
-//		}
-//
-//		if (!DateUtils.isEmpty(eventTime)) {
-//			NamedContext eventDateContainsEventTime = new NamedContext("eventDateContainsEventTime",
-//					Collections.singletonList("eventDate"), Collections.singletonList("eventTime")); // Measure
-//
-//			if (DateUtils.containsTime(eventDate)) {
-//				result.update(eventDateContainsEventTime, "eventTime", eventTime,
-//						CurationStatus.COMPLETE, "dwc:eventDate contains eventTime");
-//
-//				NamedContext eventDateIsConsistentWithEventTime = new NamedContext("eventDateIsConsistentWithEventTime",
-//						Collections.singletonList("eventDate"), Collections.singletonList("eventTime"));
-//
-//				if (!DateUtils.extractZuluTime(eventDate).equals(DateUtils.extractZuluTime("1970-01-10T" + eventTime))) {
-//					result.update(eventDateIsConsistentWithEventTime, CurationStatus.NOT_COMPLIANT,
-//							"dwc:eventDate is not consistent with eventTime");
-//				} else {
-//					result.update(eventDateIsConsistentWithEventTime, CurationStatus.COMPLIANT,
-//							"dwc:eventDate is consistent with eventTime",
-//							"([" + eventTime + "]<>[" + eventDate + "]");
-//
-//					logger.debug(DateUtils.extractZuluTime(eventDate).equals(DateUtils.extractZuluTime("1970-01-10T" + eventTime)));
-//				}
-//			} else {
-//				result.update(eventDateContainsEventTime, CurationStatus.NOT_COMPLETE,
-//						"dwc:eventDate does not contain eventTime");
-//			}
-//		}
-//
-//		NamedContext durationInSeconds = new NamedContext("durationInSeconds",
-//				Collections.singletonList("eventDate"));
-//
-//		// Assert a measure (number of seconds in this event date)
-//		long duration = DateUtils.measureDurationSeconds(eventDate);
-//
-//		if (duration > 0) {
-//			result.update(durationInSeconds, "durationInSeconds",
-//					Long.toString(duration),
-//					CurationStatus.COMPLETE,
-//					"Number of seconds in this dwc:eventDate");
-//		} else {
-//			result.update(durationInSeconds, "durationInSeconds",
-//					Long.toString(duration),
-//					CurationStatus.NOT_COMPLETE,
-//					"dwc:eventDate does not contain an interval of time");
-//		}
-//
-//
-//		if (scopeTestValue!=null) {
-//
-//			// assert a set of validations (is event date duration within sets of specified durations)
-//			NamedContext eventDateSpecificToDay = new NamedContext("eventDateSpecificToDay",
-//					Collections.singletonList("eventDate"));
-//
-//			if (DateUtils.specificToDay(scopeTestValue)) {
-//				result.update(eventDateSpecificToDay, CurationStatus.COMPLIANT,
-//						"dwc:eventDate specifies a date to a day or less.");
-//			} else {
-//				result.update(eventDateSpecificToDay, CurationStatus.NOT_COMPLIANT,
-//						"dwc:eventDate does not specify a date to a day or less.");
-//			}
-//
-//			NamedContext specificToMonthScale = new NamedContext("eventDateSpecificToMonthScale",
-//					Collections.singletonList("eventDate"));
-//
-//			if (DateUtils.specificToMonthScale(scopeTestValue)) {
-//				result.update(specificToMonthScale, CurationStatus.COMPLIANT,
-//						"dwc:eventDate specifies a date range of between a day and a month.");
-//			} else {
-//				result.update(specificToMonthScale, CurationStatus.NOT_COMPLIANT,
-//						"dwc:eventDate does not specify a date range of between a day and a month.");
-//			}
-//
-//			NamedContext specificToYearScale = new NamedContext("eventDateSpecificToYearScale",
-//					Collections.singletonList("eventDate"));
-//
-//			if (DateUtils.specificToYearScale(scopeTestValue)) {
-//				result.update(specificToYearScale, CurationStatus.COMPLIANT,
-//						"dwc:eventDate specifies a date range of between a month and a year.");
-//			} else {
-//				result.update(specificToYearScale, CurationStatus.NOT_COMPLIANT,
-//						"dwc:eventDate does not specify a date range of between a month and a year.");
-//			}
-//
-//			NamedContext specificToDecadeScale = new NamedContext("eventDateSpecificToDecadeScale",
-//					Collections.singletonList("eventDate"));
-//
-//			if (DateUtils.specificToDecadeScale(scopeTestValue)) {
-//				result.update(specificToDecadeScale, CurationStatus.COMPLIANT,
-//						"dwc:eventDate specifies a date range of between a year and a decade.");
-//			} else {
-//				result.update(specificToDecadeScale, CurationStatus.NOT_COMPLIANT,
-//						"dwc:eventDate does not specify a date range of between a year and a decade.");
-//			}
-//		}
-//
-//		return result;
-//	}
+	private static void compliance(DQResponse<ComplianceValue> result, boolean compliant, String compliantComment,
+			String notCompliantComment) {
+		result.setResultState(ResultState.RUN_HAS_RESULT);
+		if (compliant) {
+			result.setValue(ComplianceValue.COMPLIANT);
+			result.addComment(compliantComment);
+		} else {
+			result.setValue(ComplianceValue.NOT_COMPLIANT);
+			result.addComment(notCompliantComment);
+		}
+	}
 
 	/**
 	 * validate the consistency of the values in the Event terms for a record.
