@@ -1,36 +1,33 @@
 package org.filteredpush.kuration.util;
 
-
 import edu.harvard.mcz.nametools.NameUsage;
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.filteredpush.kuration.services.sciname.GNISupportingService;
-import org.gbif.api.model.checklistbank.ParsedName;
-import org.gbif.api.vocabulary.Rank;
-import org.gbif.nameparser.NameParser;
-import org.gbif.nameparser.UnparsableException;
+import org.gbif.nameparser.api.ParsedName;
 import org.json.simple.JSONArray;
 import org.json.simple.JSONObject;
 import org.json.simple.parser.JSONParser;
 import org.json.simple.parser.ParseException;
 
 import java.io.BufferedReader;
-import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.URL;
 import java.net.URLConnection;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Vector;
-import java.util.logging.Logger;
 
 
 /**
  * Validate Scientific Names against GBIF's Checklist Bank web services, with 
- * a failover to validation against the GNI.
+ * a failover to validation against the Global Names verifier.
  * 
  * @author Paul J. Morris
  *
@@ -39,18 +36,13 @@ public class SciNameServiceUtil {
 	
 	private static final Log logger = LogFactory.getLog(SciNameServiceUtil.class);
 
-    private boolean useCache = false;
-   private File cacheFile = null;
-   private HashMap<String, HashMap<String,String>> cachedScientificName;
-   private Vector<String> newFoundScientificName;
-   private static final String ColumnDelimiterInCacheFile = "\t";
-    private static final String GBIF_SERVICE = "http://api.gbif.org/v1";
+    private static final String GBIF_SERVICE = "https://api.gbif.org/v1";
 
-   //private CurationStatus curationStatus;
-   //private String validatedScientificName = null;
-   //private String validatedAuthor = null;
-   //private String GBIF_name_GUID = null;
-   //private String comment = "";
+    /**
+     * Largest edit distance between the canonical forms of a name and a fuzzy match 
+     * found by the Global Names verifier for the match to be proposed as a correction.
+     */
+    public static final int MAX_MISSPELLING_EDIT_DISTANCE = 2;
 
     /**
      * Check to see if a scientific name is an autonym 
@@ -60,40 +52,29 @@ public class SciNameServiceUtil {
      * @return true if autonym, otherwise false.
      */
     public static boolean isAutonym(String scientificName) {
-    	boolean result = false;
-    	if (scientificName!=null) { 
-		NameParser parser = new NameParser();
-		ParsedName nameBits = null;
-		try {
-			nameBits = parser.parse(scientificName);
-			result = nameBits.isAutonym();
-		} catch (UnparsableException e) {
-			logger.debug(e.getMessage());
-		}
-    	}
-		return result;
+    	ParsedName nameBits = NameParsing.parse(scientificName);
+    	return nameBits!=null && nameBits.isAutonym();
     }
-
-   /**
-    * Retrieve usages from Checklist Bank by name ID.  See documentation at http://ecat-dev.gbif.org/api/clb
-    */
-   private final static String GBIF_GUID_Prefix = "http://ecat-dev.gbif.org/ws/usage/?nid=";
-   // Above ecat-dev uri is experimental and targeted for removal in Dec 2013.
-   // Use instead: http://api.gbif.org/dev
-   // Documented at http://dev.gbif.org/wiki/display/POR/Webservice+API
-
-   private  String serviceName;
-
-   private JSONParser parser;
 
    /**
     * Default no-argument constructor.
     */
    public SciNameServiceUtil(){
-	   parser = new JSONParser();
    }
 
 
+    /**
+     * Compare a scientific name with the name assembled from its atomic parts.
+     * 
+     * @param scientificName the scientific name
+     * @param genus dwc:genus
+     * @param subgenus dwc:subgenus
+     * @param specificEpithet dwc:specificEpithet
+     * @param verbatimTaxonRank dwc:verbatimTaxonRank
+     * @param taxonRank dwc:taxonRank
+     * @param infraspecificEpithet dwc:infraspecificEpithet
+     * @return a map with keys scientificName, curationStatus, comment and source.
+     */
     public static HashMap<String, String> checkConsistencyToAtomicField(String scientificName, String genus, String subgenus, String specificEpithet, String verbatimTaxonRank, String taxonRank, String infraspecificEpithet){
         CurationStatus curationStatus = null;
         String comment = "";
@@ -113,71 +94,48 @@ public class SciNameServiceUtil {
 
             constructName = constructName + infraspecificEpithet;
 
-
-            NameParser parser = new NameParser();
-            ParsedName pn = null;
-            ParsedName cn = null;
-            //System.out.println("scientificName = " + scientificName);
-            //System.out.println("constructName = " + constructName);
-            try {
-                //System.out.println("constructName111 = " + constructName.trim());
-                //System.out.println("scientificName = " + scientificName.equals(constructName.trim()));
-                pn = parser.parse(scientificName);
-            } catch (UnparsableException e) {
+            ParsedName pn = NameParsing.parse(scientificName);
+            ParsedName cn = NameParsing.parse(constructName.trim());
+            if (pn==null && scientificName!=null && scientificName.trim().length()>0) { 
             	// Hybrids are a likely cause of failure, put this into the output.
-                System.out.println("Parsing error: " + e);
-                comment = comment + " | " +  e.getMessage();
-            }
-            try { 
-                cn = parser.parse(constructName.trim());
-            } catch (UnparsableException e) {
-                System.out.println("Parsing error: " + e);
+                comment = comment + " | Unable to parse scientificName " + scientificName;
             }
 
-            if(cn != null && pn != null && !cn.getGenusOrAbove().equals(pn.getGenusOrAbove())){
+            if(cn != null && pn != null && NameParsing.genusOrAbove(pn)!=null && !NameParsing.genusOrAbove(pn).equals(NameParsing.genusOrAbove(cn))){
                 //add the following line in order to handle dwc:genus and dwc:subgenus
-                //check against global name resolver to check whether this genus exist
-                HashMap<String, String> result2 = SciNameServiceUtil.checkMisspelling(pn.getGenusOrAbove());
+                //check against the global names verifier to check whether this genus exist
+                HashMap<String, String> result2 = SciNameServiceUtil.checkMisspelling(NameParsing.genusOrAbove(pn));
                 CurationStatus returnedStatus = new CurationStatus(result2.get("curationStatus"));
                 if(returnedStatus.equals(CurationComment.CORRECT) || returnedStatus.equals(CurationComment.CURATED)){
-                    pn.setGenusOrAbove(result2.get("scientificName"));
+                    pn.setGenus(result2.get("scientificName"));
                     comment = comment + "| Genus in SciName is not consistent to atomic field, genus has been changed to dwc:Genus: \"" + genus + "\"";
                     //todo: need to handle overwritten status
                 }else{
-                    cn.setGenusOrAbove(pn.getGenusOrAbove());
-                    comment += " | Genus in SciName is not consistent to atomic field, but dwc:Genus: \"" + genus + "\" cannot be found in Global Name Resolver";
+                    cn.setGenus(NameParsing.genusOrAbove(pn));
+                    comment += " | Genus in SciName is not consistent to atomic field, but dwc:Genus: \"" + genus + "\" cannot be found by the Global Names verifier";
                 }
             }
-
 
             if(pn == null){
                 if(cn == null){
                     curationStatus = CurationComment.UNABLE_DETERMINE_VALIDITY;
                     comment = comment + "| cannot get a valid scientificName from the record";
-                    //name =  pn.canonicalName();
-                    //validatedAuthor = pn.getAuthorship();
                 } else{
-                    //validatedAuthor = null;
                     curationStatus = CurationComment.CURATED;
                     comment = comment + "| scientificName " + constructName +  " has been constructed from atomic fields";
                     name = constructName;
                 }
             }else{
-                if(pn.equals(cn)){
+                if(cn != null && NameParsing.canonical(pn).equals(NameParsing.canonical(cn))){
                     curationStatus = CurationComment.CORRECT;
                     comment = comment + "| scientificName is consistent with atomic fields";
-                    name = pn.canonicalName();
-                    //validatedAuthor = pn.getAuthorship();
+                    name = NameParsing.canonical(pn);
                 } else{
-
                     if(cn != null){
-                        //validatedAuthor = null;
                         curationStatus = CurationComment.UNABLE_CURATED;
                         comment = comment + "| scientificName is inconsistent with atomic fields";
                         name = null;
                     }else{
-
-
                         curationStatus = CurationComment.UNABLE_DETERMINE_VALIDITY;
                         name =  scientificName;
                     }
@@ -202,137 +160,50 @@ public class SciNameServiceUtil {
     }
 
     /**
-     * Search for potential scientific name matches on the global names resolver service.
+     * Search for potential scientific name matches with the Global Names verifier, in any of
+     * its data sources.  An exact match on the canonical form of the name is reported as CORRECT,
+     * a fuzzy match at the same rank within {@link #MAX_MISSPELLING_EDIT_DISTANCE} as CURATED with
+     * the matched name, anything else as UNABLE_CURATED.
      * 
-     * @param name scientific name to look for in the global names resolver.
-     * @return a hashmap with keys scientificName curationStatus and comment.
+     * @param name scientific name to look for.
+     * @return a hashmap with keys scientificName (null if no match was found), curationStatus and comment.
      */
-    public static HashMap checkMisspelling (String name){
+    public static HashMap<String,String> checkMisspelling (String name){
 
-    	logger.debug("Checking " + name + " against global names resolver.");
-    	
-        CurationStatus curationStatus = null;
-        String comment = "";
-        String resultName = null;
+    	logger.debug("Checking " + name + " against the global names verifier.");
+
         HashMap<String, String> resultMap = new HashMap <String, String>();
-
-        StringBuilder result = new StringBuilder();
-        URL url;
+        GNISupportingService.Verification match = null;
         try {
-            String uname = name.replace(" ", "+");
-            url = new URL("http://resolver.globalnames.org/name_resolvers.json?names=" + uname +"&resolve_once=true");
-            //System.out.println(url);
-            URLConnection connection = url.openConnection();
-            String line;
-            BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream()));
-            while((line = reader.readLine()) != null) {
-                //System.out.println("line = " + line);
-                result.append(line);
-            }
-        } catch (IOException e) {
-        	System.out.println(e.getMessage());
-        	logger.error(e.getMessage(),e);
+        	match = GNISupportingService.verifyBest(name, Collections.emptyList());
+        } catch (CurationException e) {
+        	logger.error(e.getMessage());
+        	resultMap.put("scientificName", null);
+        	resultMap.put("curationStatus", CurationComment.UNABLE_DETERMINE_VALIDITY.toString());
+        	resultMap.put("comment", " | cannot get a result from the Global Names verifier: " + e.getMessage());
+        	return resultMap;
         }
 
-
-        JSONParser parser = new JSONParser();
-        JSONObject last = new JSONObject();
-        try {
-            //System.out.println("result = " + result.toString());
-            JSONObject object = (JSONObject)parser.parse(result.toString());
-            //System.out.println("object = " + object.toString());
-
-            JSONArray jdata = (JSONArray)object.get("data");
-            JSONArray jresults = null;
-            if (jdata!=null) { 
-                JSONObject jone = (JSONObject)jdata.get(0);
-                if (jone!=null) { 
-                    jresults = (JSONArray)jone.get("results");
-                }
-            }
-            //if there is no possible correction, return now
-            if (jresults == null){
-                //comment = comment + " | the name is misspelled and cannot be corrected.";
-                comment = comment + " | the provided name cannot be found in GlobalNames Resolver";
-                resultMap.put("scientificName", null);
-                resultMap.put("curationStatus", CurationComment.UNABLE_CURATED.toString());
-                resultMap.put("comment", comment);
-                return resultMap;
-            }
-            last = (JSONObject)jresults.get(0);
-            //System.out.println("last = " + last.toString());
-
-        } catch (ParseException e) {
-            comment = comment + " | cannot get result from GlobalNames resolver due to error";
-            resultMap.put("scientificName", null);
-            resultMap.put("curationStatus", CurationComment.UNABLE_DETERMINE_VALIDITY.toString());
-            resultMap.put("comment", comment);
-            return resultMap;
+        if (match == null) {
+        	resultMap.put("scientificName", null);
+        	resultMap.put("curationStatus", CurationComment.UNABLE_CURATED.toString());
+        	resultMap.put("comment", " | the provided name cannot be found by the Global Names verifier");
+        	return resultMap;
         }
-        double score = Double.parseDouble(getValFromKey(last,"score"));
-        int type = Integer.parseInt(getValFromKey(last,"match_type"));
-        String resolvedName = getValFromKey(last,"name_string");
-    	/*
-    	if (resolvedName != "" ){
-    		if (includeAuthor == false)
-    		System.out.println("Changed to current name: " + resolvedName +"**");
-		} else {
-			resolvedName = getValFromKey(last,"name_string");
-		}
-		*/
-        //System.out.println(score);
-        //System.out.println(type);
-        //System.out.println(resolvedName);
 
-        //if not exact match, print out reminder
-        if (type > 2){
-            if (score > 0.9){
-            	boolean found = false;
-               NameParser nparser = new NameParser();
-     		   try {
-     			   ParsedName iparse = nparser.parse(name);
-     			   String inputRank = iparse.getRank().toString();
-     			   logger.debug(inputRank);
-     			   ParsedName oparse = nparser.parse(resolvedName);
-     			   String outputRank = oparse.getRank().toString();
-     			   logger.debug(outputRank);
-     			   if (inputRank.equals(outputRank)) {
-     				   // good match at same rank
-     				   found = true;   
-     			   } else if (Rank.SPECIES_OR_BELOW.contains(inputRank) && outputRank.equals(Rank.SPECIES) && !inputRank.equals(Rank.SPECIES)) {
-     				   // match, but output is a species and input was below species (likely match on parent of infraspecific rank, not same name)
-     				   logger.debug(iparse.getScientificName());
-     				   logger.debug(oparse.getScientificName());
-     				   if (iparse.getInfraSpecificEpithet().equals(oparse.getSpecificEpithet())) { 
-     					   // likely match on infraspecific name treated as a species.
-     					   found = true;
-     				   }
-     			   } else { 
-     				   logger.debug(iparse.getScientificName());
-     				   logger.debug(oparse.getScientificName());
-     			   }
-     		   } catch (UnparsableException e) {
-     			   logger.error("unable to parse name " + e.getMessage());
-     		   }
-     		   if (found) { 
-                   //System.out.println("The provided name: \"" + name + "\" is misspelled, changed to \"" + resolvedName + "\".");
-                   comment = comment + " | The provided name: " + name + " is misspelled, changed to " + resolvedName;
-                   curationStatus = CurationComment.CURATED;
-     		   } else { 
-                   curationStatus = CurationComment.UNABLE_CURATED;
-                   comment = comment + " | The provided name: " + name + " cannot be found in GlobalNames Resolver";
-                   resolvedName = null;
-     		   }
-            } else {
-                //System.out.println("The provided name: \"" + name + "\" has spelling issue, changed to \"" + resolvedName + "\" for now.");
-                //System.out.println("The provided name: \"" + name + "\" has spelling issue and it cannot be curated");
-                curationStatus = CurationComment.UNABLE_CURATED;
-                comment = comment + " | The provided name: " + name + " cannot be found in GlobalNames Resolver";
-                resolvedName = null;
-            }
-        }else{
-            comment = comment + " | The provided name: " + name + " has a match in the GlobalNames Resolver";
-            curationStatus = CurationComment.CORRECT;
+        String comment;
+        CurationStatus curationStatus;
+        String resolvedName = match.getMatchedCanonical();
+        if (match.isExact()) { 
+        	comment = " | The provided name: " + name + " has a match in " + match.getDataSourceTitle() + " found by the Global Names verifier";
+        	curationStatus = CurationComment.CORRECT;
+        } else if (match.isFuzzy() && match.getEditDistance() <= MAX_MISSPELLING_EDIT_DISTANCE && sameRank(name, resolvedName)) {
+        	comment = " | The provided name: " + name + " is misspelled, changed to " + resolvedName + " (found in " + match.getDataSourceTitle() + " by the Global Names verifier)";
+        	curationStatus = CurationComment.CURATED;
+        } else { 
+        	comment = " | The provided name: " + name + " cannot be found by the Global Names verifier";
+        	curationStatus = CurationComment.UNABLE_CURATED;
+        	resolvedName = null;
         }
 
         resultMap.put("scientificName", resolvedName);
@@ -340,6 +211,26 @@ public class SciNameServiceUtil {
         resultMap.put("comment", comment);
         return resultMap;
     }
+
+    /**
+     * Test whether two names parse to the same rank, or whether the second is the species
+     * of which the first is an infraspecific name with the same terminal epithet.
+     */
+    private static boolean sameRank(String name, String otherName) { 
+    	ParsedName iparse = NameParsing.parse(name);
+    	ParsedName oparse = NameParsing.parse(otherName);
+    	if (iparse==null || oparse==null || iparse.getRank()==null || oparse.getRank()==null) { 
+    		return false;
+    	}
+    	if (iparse.getRank().equals(oparse.getRank())) { 
+    		return true;
+    	}
+    	if (iparse.getRank().isInfraspecific() && oparse.getRank().isSpeciesOrBelow() && !oparse.getRank().isInfraspecific()) { 
+    		return iparse.getInfraspecificEpithet()!=null && iparse.getInfraspecificEpithet().equals(oparse.getSpecificEpithet());
+    	}
+    	return false;
+    }
+
 
     public static String getValFromKey(JSONObject json, String key) {
         if (json==null || json.get(key)==null) {
@@ -543,7 +434,7 @@ public class SciNameServiceUtil {
         }
         URL url = null;
         try {
-            url = new URL(GBIF_SERVICE + "/species?name=" + taxon.replace(" ", "%20") + "&limit=100&" + datasetKey);
+            url = new URL(GBIF_SERVICE + "/species?name=" + URLEncoder.encode(taxon, StandardCharsets.UTF_8) + "&limit=100&" + datasetKey);
             //System.out.println("url.toString() = " + url.toString());
             URLConnection connection = url.openConnection();
 

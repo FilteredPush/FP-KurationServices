@@ -26,36 +26,27 @@ import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.filteredpush.kuration.util.CurationComment;
 import org.filteredpush.kuration.util.CurationException;
-import org.filteredpush.kuration.util.CurationStatus;
-import org.gbif.api.model.checklistbank.ParsedName;
-import org.gbif.api.vocabulary.Rank;
-import org.gbif.nameparser.NameParser;
-import org.gbif.nameparser.UnparsableException;
-import org.marinespecies.aphia.v1_0.AphiaNameServicePortTypeProxy;
-import org.marinespecies.aphia.v1_0.AphiaRecord;
+import org.filteredpush.kuration.util.NameParsing;
+import org.gbif.nameparser.api.ParsedName;
+import org.gbif.nameparser.api.Rank;
+import org.marinespecies.aphia.v1_0.api.TaxonomicDataApi;
+import org.marinespecies.aphia.v1_0.handler.ApiClient;
+import org.marinespecies.aphia.v1_0.handler.ApiException;
+import org.marinespecies.aphia.v1_0.model.AphiaRecord;
 
-import java.io.BufferedReader;
-import java.io.BufferedWriter;
-import java.io.File;
-import java.io.FileNotFoundException;
-import java.io.FileReader;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.net.URL;
 import java.net.URLConnection;
 import java.net.UnknownHostException;
-import java.rmi.RemoteException;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Vector;
 
 /**
  * Provides support for scientific name validation against the WoRMS 
- * (World Register of Marine Species) Aphia web service. 
- * See: http://www.marinespecies.org/aphia.php?p=webservice
+ * (World Register of Marine Species) Aphia REST web service. 
+ * See: https://www.marinespecies.org/rest/
  * 
  * @author Lei Dou
  * @author Paul J. Morris
@@ -65,7 +56,7 @@ public class WoRMSService extends SciNameServiceParent {
 
 	private static final Log logger = LogFactory.getLog(WoRMSService.class);
 	
-	private AphiaNameServicePortTypeProxy wormsService;
+	private TaxonomicDataApi wormsService;
 	protected AuthorNameComparator authorNameComparator;
 	
 	protected int depth;
@@ -96,8 +87,8 @@ public class WoRMSService extends SciNameServiceParent {
 	}
 	
 	protected void test()  throws IOException { 
-		logger.debug(wormsService.getEndpoint());
-		URL test = new URL(wormsService.getEndpoint());
+		logger.debug(wormsService.getApiClient().getBasePath());
+		URL test = new URL(wormsService.getApiClient().getBasePath() + "/AphiaRecordByAphiaID/127160");
 		URLConnection conn = test.openConnection();
 		conn.connect();
 	}
@@ -106,12 +97,21 @@ public class WoRMSService extends SciNameServiceParent {
 		authorNameComparator = new ICZNAuthorNameComparator(.75d,.5d);
 		validatedNameUsage = new NameUsage("WoRMS",authorNameComparator);
 		depth = 0;
-		wormsService = new AphiaNameServicePortTypeProxy();
+		wormsService = new TaxonomicDataApi(createApiClient());
     }
+
+	/**
+	 * @return a client for the WoRMS REST services.
+	 */
+	protected static ApiClient createApiClient() { 
+		ApiClient apiClient = new ApiClient();
+		apiClient.setUserAgent("FP-KurationServices/2.0 (+https://github.com/FilteredPush/FP-KurationServices)");
+		return apiClient;
+	}
  
 	@Override
 	protected String getServiceImplementationName() {
-		return "IPNI";
+		return "WoRMS";
 	}
 
 	public String getLSID(){
@@ -133,19 +133,18 @@ public class WoRMSService extends SciNameServiceParent {
 	private String simpleNameSearch(String taxon, String author) throws CurationException{
 		String id  = null;
 
-		AphiaNameServicePortTypeProxy wormsService = new AphiaNameServicePortTypeProxy();
 
 		boolean marineOnly = false;
 		try {
-			int taxonid = wormsService.getAphiaID(taxon, marineOnly);
+			Integer taxonid = wormsService.aphiaIDByName(taxon, marineOnly);
 
 			String foundId = Integer.toString(taxonid);
-			AphiaRecord record = wormsService.getAphiaRecordByID(taxonid); 
+			AphiaRecord record = wormsService.aphiaRecordByAphiaID(taxonid); 
 			String foundTaxon = record.getScientificname();
 			String foundAuthor = record.getAuthority();
 			foundKingdom = record.getKingdom();
 			foundPhylum = record.getPhylum();
-			foundClass = record.get_class();
+			foundClass = record.getPropertyClass();
 			foundOrder = record.getOrder();
 			foundFamily = record.getFamily();
 
@@ -156,7 +155,7 @@ public class WoRMSService extends SciNameServiceParent {
 		} catch (NullPointerException ex) {
 			// no match found
 			id = null;
-		} catch (RemoteException e) {
+		} catch (ApiException e) {
 			throw new CurationException("WoRMSService failed to access WoRMS Aphia service for " + taxon + ". " +e.getMessage());
 		} 
 
@@ -258,14 +257,14 @@ public class WoRMSService extends SciNameServiceParent {
 			String taxonName = toCheck.getOriginalScientificName();
 			String authorship = toCheck.getOriginalAuthorship();
 			toCheck.setAuthorComparator(authorNameComparator);
-			AphiaRecord[] resultsArr = wormsService.getAphiaRecords(taxonName, false, false, false, 1);
-			if (resultsArr!=null && resultsArr.length>0) { 
+			List<AphiaRecord> resultsList = wormsService.aphiaRecordsByName(taxonName, false, false, 1);
+			if (resultsList!=null && resultsList.size()>0) { 
 				// We got at least one result
-				List<AphiaRecord> results = Arrays.asList(resultsArr);
+				List<AphiaRecord> results = resultsList;
 				Iterator<AphiaRecord> i = results.iterator();
 				//Multiple matches indicate homonyms (or in WoRMS, deleted records).
 				if (results.size()>1) {
-				    logger.debug("More than one match: " + resultsArr.length);
+				    logger.debug("More than one match: " + resultsList.size());
 					boolean exactMatch = false;
 					List<AphiaRecord> matches = new ArrayList<AphiaRecord>();
 					while (i.hasNext() && !exactMatch) { 
@@ -322,7 +321,7 @@ public class WoRMSService extends SciNameServiceParent {
 					}
 				} else { 
 				  // we got exactly one result
-				  logger.debug(resultsArr.length);
+				  logger.debug(resultsList.size());
 				  while (i.hasNext()) { 
 					AphiaRecord ar = i.next();
 					if (ar !=null && ar.getScientificname()!=null && taxonName!=null && ar.getScientificname().equals(taxonName)) {
@@ -384,33 +383,28 @@ public class WoRMSService extends SciNameServiceParent {
 				ArrayList<String> searchNamesList = new ArrayList<String>();
 				searchNamesList.add(taxonName);
 				searchNamesList.add(taxonName + " " + authorship);
-				NameParser parser = new NameParser();
 				Rank inputParsedRank = null;
-				ParsedName parse = null;
-				   try {
-					   parse = parser.parse(taxonName + " " + authorship);
+				ParsedName parse = NameParsing.parse(taxonName + " " + authorship);
+				   if (parse!=null) {
 					   inputParsedRank = parse.getRank();
-					   if (authorship!=null && authorship.trim().length()>0 && Rank.SPECIES_OR_BELOW.contains(inputParsedRank) && !inputParsedRank.equals(Rank.SPECIES) && AuthorNameComparator.consistentWithICZNAuthor(authorship)) { 
+					   if (authorship!=null && authorship.trim().length()>0 && inputParsedRank!=null && inputParsedRank.isSpeciesOrBelow() && !inputParsedRank.equals(Rank.SPECIES) && AuthorNameComparator.consistentWithICZNAuthor(authorship)) { 
 						   // We were given a trinomial, try checking for the binomial that combines the genus with the trivial epithet.
 						   // in zoology the authorship applies to the trivial epithet, regardless of changes in rank.
 						   // This won't hold for changes of rank in plants in worms, where change in rank is a 
 						   // nomenclatural act and involves including a revising author in the authorship string.
 						   // Iffy fuzzy match if we don't have an authorship, so don't try in that case.
-						   String binomen = parse.getGenusOrAbove() + " " + parse.getInfraSpecificEpithet() + " " + authorship;
+						   String binomen = NameParsing.genusOrAbove(parse) + " " + parse.getInfraspecificEpithet() + " " + authorship;
 						   searchNamesList.add(binomen);
 						   addToComment("Also checking binomial: " + binomen);
 					   }
-				   } catch (UnparsableException e) {
-				   }				
-				String[] searchNames = new String[searchNamesList.size()];
-				searchNames = searchNamesList.toArray(searchNames);
-				AphiaRecord[][] matchResultsArr = wormsService.matchAphiaRecordsByNames(searchNames, false);
-				if (matchResultsArr!=null && matchResultsArr.length>0) {
-					Iterator<AphiaRecord[]> i0 = (Arrays.asList(matchResultsArr)).iterator();
+				   }
+				List<? extends List<AphiaRecord>> matchResultsArr = wormsService.aphiaRecordsByMatchNames(searchNamesList, false);
+				if (matchResultsArr!=null && matchResultsArr.size()>0) {
+					Iterator<? extends List<AphiaRecord>> i0 = matchResultsArr.iterator();
 					while (i0.hasNext()) {
 						// iterate through the inputs, there should be one and only one
-						AphiaRecord[] matchResArr = i0.next();
-						List<AphiaRecord> matches = Arrays.asList(matchResArr);
+						List<AphiaRecord> matches = i0.next();
+						if (matches==null) { continue; }
 						Iterator<AphiaRecord> im = matches.iterator();
 						List<NameUsage> potentialMatches = new ArrayList<NameUsage>();
 						while (im.hasNext()) { 
@@ -433,12 +427,12 @@ public class WoRMSService extends SciNameServiceParent {
 						if (potentialMatches.size()==1) { 
 							NameUsage match = potentialMatches.get(0);
 							if (parse!=null && match!=null && match.getRank()!=null && inputParsedRank!=null) { 
-							   if (inputParsedRank.isInfraspecific() && match.getRank().equals("Species") && parse.getInfraSpecificEpithet()!=null && !parse.getInfraSpecificEpithet().toString().equals("null")) {
+							   if (inputParsedRank.isInfraspecific() && match.getRank().equals("Species") && parse.getInfraspecificEpithet()!=null) {
 								  // we had a trinomial, it matched a binomial 
-								  if (match.getScientificName().equals(parse.getGenusOrAbove() + " " +  parse.getInfraSpecificEpithet())) { 
+								  if (match.getScientificName().equals(NameParsing.genusOrAbove(parse) + " " +  parse.getInfraspecificEpithet())) { 
 									  if (AuthorNameComparator.consistentWithICZNAuthor(match.getOriginalAuthorship()) && AuthorNameComparator.consistentWithICZNAuthor(toCheck.getOriginalAuthorship())) {
 										 // and we don't have a plant name 
-									     addToComment("Fuzzy match in WoRMS appears to be on binomial for a name of infraspecific rank. " + parse.getScientificName() + " matched with " + match.getScientificName());
+									     addToComment("Fuzzy match in WoRMS appears to be on binomial for a name of infraspecific rank. " + parse.canonicalNameWithoutAuthorship() + " matched with " + match.getScientificName());
 									     match.setScientificName(toCheck.getOriginalScientificName());
 									     match.setRank(inputParsedRank.toString());
 									  }
@@ -459,8 +453,8 @@ public class WoRMSService extends SciNameServiceParent {
 			    	logger.error("Fuzzy match query returned null instead of a result set.");
 			    }
 			}
-		} catch (RemoteException e) {
-			if (e.getMessage().equals("Connection timed out")) { 
+		} catch (ApiException e) {
+			if ("Connection timed out".equals(e.getMessage())) { 
 				logger.error(e.getMessage() + " " + toCheck.getScientificName() + " " + toCheck.getInputDbPK());
 			} else if (e.getCause()!=null && e.getCause().getClass().equals(UnknownHostException.class)) { 
 				logger.error("Connection Probably Lost.  UnknownHostException: "+ e.getMessage());

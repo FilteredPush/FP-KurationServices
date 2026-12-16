@@ -24,24 +24,20 @@ import edu.harvard.mcz.nametools.NameUsage;
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
-import org.apache.http.HttpResponse;
-import org.apache.http.client.HttpClient;
-import org.apache.http.client.entity.UrlEncodedFormEntity;
-import org.apache.http.client.methods.HttpPost;
-import org.apache.http.impl.client.DefaultHttpClient;
-import org.apache.http.message.BasicNameValuePair;
-import org.apache.http.params.CoreConnectionPNames;
-import org.apache.http.params.CoreProtocolPNames;
 import org.filteredpush.kuration.util.CurationComment;
 import org.filteredpush.kuration.util.CurationException;
 import org.filteredpush.kuration.util.SciNameCacheValue;
 
-import java.io.*;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Vector;
 
 
 /**
- * Provides support for scientific name validation against IPNI, the International Plant Names Index.
+ * Provides support for scientific name validation against IPNI, the International Plant Names Index,
+ * through the Global Names verifier, which holds the IPNI names (as its data source 
+ * {@link GNISupportingService#DATA_SOURCE_IPNI}).
  * 
  * @author Lei Dou
  * @author mole
@@ -51,17 +47,11 @@ public class IPNIService extends SciNameServiceParent {
 	
 	private static final Log logger = LogFactory.getLog(IPNIService.class);
 	
-	/** Currently redirecting to www.ipni.org/?q= which does not support the same API.
-	 */
-	private final static String IPNIurl = "http://www.ipni.org/ipni/simplePlantNameSearch.do";
-    //private final static String IPNIurl = "http://lore.genomecenter.ucdavis.edu/cache/ipni.php";
-    //private final static String IPNIurl = "http://localhost/cache/ipni.php";
 	private final static String ipniLSIDPrefix = "urn:lsid:ipni.org:names:";
 	
 	private String IPNIlsid = null;	
 	private boolean homonymFlag = false;
 	
-	private String IPNISourceId = null;	
     
     public IPNIService(){
     	super();
@@ -84,113 +74,90 @@ public class IPNIService extends SciNameServiceParent {
 	}
 	
 	/**
-	 * Query IPNI's simple plant name search with a scientificName, obtain a list of zero to 
+	 * Search IPNI (through the Global Names verifier) for a scientificName, obtain a list of zero to 
 	 * many matches where the authorship is an exact match (ignoring spaces), or is a matching
 	 * abbreviation of the provided authorship.
 	 * 
 	 * @param taxon the scientific name to check
 	 * @param author the author to find amongst the results
 	 * @return a list of NameUsage instances on for each case of a matching name and authorship
-	 * @throws CurationException if unable to connect with the IPNI service.
+	 * @throws CurationException if unable to connect with the Global Names verifier.
 	 */
 	public List<NameUsage> plantNameSearch(String taxon, String author) throws CurationException { 
 		List<NameUsage> result = new ArrayList<NameUsage>();
-		
-		String outputFormat = "delimited-minimal";
-        long starttime = System.currentTimeMillis();
-		
-        HttpClient httpclient = new DefaultHttpClient();
-        httpclient.getParams().setIntParameter(CoreConnectionPNames.SO_TIMEOUT,25000);
-        httpclient.getParams().setIntParameter(CoreConnectionPNames.CONNECTION_TIMEOUT,40000);
-        httpclient.getParams().setParameter(CoreProtocolPNames.USER_AGENT,"Mozilla/5.0 (X11; Linux i686; rv:34.0) Gecko/20100101 Firefox/34.0");
-
-        List<org.apache.http.NameValuePair> parameters = new ArrayList<org.apache.http.NameValuePair>();
-        parameters.add(new BasicNameValuePair("find_wholeName", taxon));
-        parameters.add(new BasicNameValuePair("output_format", outputFormat));
-        parameters.add(new BasicNameValuePair("query_type", "by_query"));  // &query_type=by_query&back_page=query_ipni.html
-        parameters.add(new BasicNameValuePair("back_page", "query_ipni.html"));
-		
-		try {
-            HttpResponse resp;
-            HttpPost httpPost = new HttpPost(IPNIurl);
-            httpPost.setEntity(new UrlEncodedFormEntity(parameters));
-            resp = httpclient.execute(httpPost);
-            logger.debug(resp.getStatusLine());
-            if (resp.getStatusLine().getStatusCode() != 200) {
-				throw new CurationException("IPNIService failed to send request to IPNI for "+resp.getStatusLine().getStatusCode());
-			}				
-            InputStream response = resp.getEntity().getContent();
-			
-			//parse the response
-			String id  = null;
-			String version = "";
-			BufferedReader responseReader = new BufferedReader(new InputStreamReader(response));
-			//skip the head
-			String strLine = responseReader.readLine();
-            logger.debug(strLine);			
-			while( (strLine = responseReader.readLine())!=null ){
-	            logger.debug(strLine);			
-				String [] info = strLine.split("%");
-				if(info.length!=5){
-					throw new CurationException("IPNIService failed in simplePlantNameSearch for " + taxon + "since the returned value doesn't contain valid information.");
-				}
-				String foundId = info[0].trim();
-				String foundVersion = info[1].trim();
-				String foundTaxon = info[3].trim();
-				String foundAuthor = info[4].trim();
-	            logger.debug(foundTaxon);				
-	            logger.debug(foundAuthor);				
-				NameUsage usage = new NameUsage();
-				usage.setKey(Integer.parseInt(foundId.replaceAll("[^0-9]", "")));
-				usage.setScientificName(foundTaxon);
-                usage.setAuthorship(foundAuthor);
-                usage.setGuid(constructIPNILSID(foundId));
-                usage.setAuthorComparator(new ICNafpAuthorNameComparator(.70d,.5d));
-                usage.setOriginalAuthorship(author);
-                usage.setOriginalScientificName(taxon);
-                logger.debug(author);
-                logger.debug(foundAuthor);
-                NameComparison comparison = usage.getAuthorComparator().compare(author, foundAuthor);
-                logger.debug(comparison.getSimilarity());
-                usage.setAuthorshipStringEditDistance(comparison.getSimilarity());
-                usage.setMatchDescription(comparison.getMatchType());
-				logger.debug(usage.getMatchDescription());
-				logger.debug(usage.getAuthorshipStringEditDistance());
-				if(     foundTaxon.toLowerCase().equals(taxon.toLowerCase().trim()) 
-						&&
-						(
-						  comparison.getMatchType().equals(NameComparison.MATCH_EXACT)
-						  ||
-						  comparison.getSimilarity()==1d
-						  ||
-						  comparison.getMatchType().equals(NameComparison.MATCH_SAMEBUTABBREVIATED)
-						  ||
-						  comparison.getMatchType().equals(NameComparison.MATCH_AUTHSIMILAR)
-						  ||
-						  comparison.getMatchType().equals(NameComparison.MATCH_ADDSAUTHOR)
-			            )
-					)
-				{
-					//found one
-		            logger.debug("Matched");	
-		            result.add(usage);
-					if(version.equals("") || version.compareTo(foundVersion)<=0){
-						//the newly found one is more recent
-						version = foundVersion;
-						id = foundId;
-			            logger.debug(id);						
-					}
-				}
-				
+		if (taxon==null || taxon.trim().length()==0) { 
+			return result;
+		}
+		List<Integer> sources = new ArrayList<Integer>();
+		sources.add(GNISupportingService.DATA_SOURCE_IPNI);
+		List<GNISupportingService.Verification> matches = GNISupportingService.verify(taxon, sources, true);
+		Iterator<GNISupportingService.Verification> i = matches.iterator();
+		while (i.hasNext()) { 
+			GNISupportingService.Verification match = i.next();
+			if (!match.isExact()) { 
+				continue;
 			}
-			responseReader.close();
-            httpPost.releaseConnection();
-            logger.debug(id);						
-		} catch (IOException e) {
-			throw new CurationException("IPNIService failed to access IPNI service for "+e.getMessage());
-		}			
-		
+			String foundId = ipniIdOf(match);
+			String foundTaxon = match.getMatchedCanonical();
+			String foundAuthor = match.getMatchedAuthorship();
+			logger.debug(foundTaxon);
+			logger.debug(foundAuthor);
+			NameUsage usage = new NameUsage();
+			usage.setKey(keyOf(foundId));
+			usage.setScientificName(foundTaxon);
+			usage.setAuthorship(foundAuthor);
+			usage.setGuid(constructIPNILSID(foundId));
+			usage.setAuthorComparator(new ICNafpAuthorNameComparator(.70d,.5d));
+			usage.setOriginalAuthorship(author);
+			usage.setOriginalScientificName(taxon);
+			NameComparison comparison = usage.getAuthorComparator().compare(author, foundAuthor);
+			logger.debug(comparison.getSimilarity());
+			usage.setAuthorshipStringEditDistance(comparison.getSimilarity());
+			usage.setMatchDescription(comparison.getMatchType());
+			if(     foundTaxon.toLowerCase().equals(taxon.toLowerCase().trim()) 
+					&&
+					(
+					  comparison.getMatchType().equals(NameComparison.MATCH_EXACT)
+					  ||
+					  comparison.getSimilarity()==1d
+					  ||
+					  comparison.getMatchType().equals(NameComparison.MATCH_SAMEBUTABBREVIATED)
+					  ||
+					  comparison.getMatchType().equals(NameComparison.MATCH_AUTHSIMILAR)
+					  ||
+					  comparison.getMatchType().equals(NameComparison.MATCH_ADDSAUTHOR)
+		            )
+				)
+			{
+				logger.debug("Matched");
+				result.add(usage);
+			}
+		}
 		return result;
+	}
+
+	/**
+	 * Obtain the IPNI identifier (e.g. 295763-1) of a match from the Global Names verifier, from its
+	 * link to IPNI (https://www.ipni.org/n/{id}), or failing that from its record id.
+	 */
+	private static String ipniIdOf(GNISupportingService.Verification match) { 
+		String outlink = match.getOutlink();
+		int at = outlink.lastIndexOf("/n/");
+		if (at > -1) { 
+			return outlink.substring(at + 3);
+		}
+		return match.getRecordId().replaceFirst("^bare-name-", "");
+	}
+
+	/**
+	 * An integer key for an IPNI identifier, its digits, as the retired IPNI client used.
+	 */
+	private static int keyOf(String ipniId) { 
+		try { 
+			return Integer.parseInt(ipniId.replaceAll("[^0-9]", ""));
+		} catch (NumberFormatException e) { 
+			return ipniId.hashCode();
+		}
 	}
 	
     protected String handleSearchResults(List<NameUsage> searchResults) { 
@@ -270,97 +237,41 @@ public class IPNIService extends SciNameServiceParent {
     }
   	
 	
+	/**
+	 * Find the IPNI identifier of a name with exactly the given scientific name and authorship.
+	 * 
+	 * @param taxon the scientific name
+	 * @param author the authorship
+	 * @return the IPNI identifier of the name, or null if none matches exactly
+	 * @throws CurationException if unable to connect with the Global Names verifier.
+	 */
 	public String simplePlantNameSearch(String taxon, String author) throws CurationException {
-		String outputFormat = "delimited-minimal";
-        long starttime = System.currentTimeMillis();
-		
-        HttpClient httpclient = new DefaultHttpClient();
-        httpclient.getParams().setIntParameter(CoreConnectionPNames.SO_TIMEOUT,25000);
-        httpclient.getParams().setIntParameter(CoreConnectionPNames.CONNECTION_TIMEOUT,30000);
-
-        List<org.apache.http.NameValuePair> parameters = new ArrayList<org.apache.http.NameValuePair>();
-        parameters.add(new BasicNameValuePair("q", taxon));
-        parameters.add(new BasicNameValuePair("find_wholeName", taxon));
-        parameters.add(new BasicNameValuePair("output_format", outputFormat));
-		
-		try {
-            HttpResponse resp;
-            HttpPost httpPost = new HttpPost(IPNIurl);
-            httpPost.setEntity(new UrlEncodedFormEntity(parameters));
-            resp = httpclient.execute(httpPost);
-            logger.debug(resp.getStatusLine());
-            if (resp.getStatusLine().getStatusCode() != 200) {
-				throw new CurationException("IPNIService failed to send request to IPNI response code: "+resp.getStatusLine().getStatusCode());
-			}				
-            InputStream response = resp.getEntity().getContent();
-			
-			//parse the response
-			String id  = null;
-			String version = "";
-			BufferedReader responseReader = new BufferedReader(new InputStreamReader(response));
-			//skip the head
-			String strLine = responseReader.readLine();
-            logger.debug(strLine);			
-			while( (strLine = responseReader.readLine())!=null ){
-	            logger.debug(strLine);			
-				String [] info = strLine.split("%");
-				if(info.length!=5){
-					throw new CurationException("IPNIService failed in simplePlantNameSearch for " + taxon + "since the returned value doesn't contain valid information.");
-				}
-				String foundId = info[0].trim();
-				String foundVersion = info[1].trim();
-				String foundTaxon = info[3].trim();
-				String foundAuthor = info[4].trim();
-	            logger.debug(foundTaxon);				
-	            logger.debug(foundAuthor);				
-				
-				if(foundTaxon.toLowerCase().equals(taxon.toLowerCase().trim()) &&
-						foundAuthor.toLowerCase().equals(author.toLowerCase().trim())){
-					//found one
-		            logger.debug("Matched");					
-					if(version.equals("") || version.compareTo(foundVersion)<=0){
-						//the newly found one is more recent
-						version = foundVersion;
-						id = foundId;
-			            logger.debug(id);						
-					}
-				}
+		Iterator<NameUsage> i = plantNameSearch(taxon, author).iterator();
+		while (i.hasNext()) { 
+			NameUsage usage = i.next();
+			if (author!=null && usage.getAuthorship().toLowerCase().equals(author.toLowerCase().trim())) { 
+				return usage.getGuid().substring(ipniLSIDPrefix.length());
 			}
-			responseReader.close();
-            httpPost.releaseConnection();
-            logger.debug(id);						
-			return id;
-		} catch (IOException e) {
-			throw new CurationException("IPNIService failed to access IPNI service for "+e.getMessage());
-		}				
+		}
+		return null;
 	}
 	
 	/**
-	 * Special case of finding a name from an authoritative data source in the same lexical group as the supplied
-	 * name in GNI's web services. 
+	 * Special case of finding a name in IPNI that matches the canonical form of the supplied
+	 * name, exactly or fuzzily, with the Global Names verifier. 
 	 * 
 	 * @param scientificName
 	 * @return
 	 * @throws CurationException
 	 */
 	private Vector<String> resolveIPNINameInLexicalGroupFromGNI(String scientificName) throws CurationException {
-		//get IPNI service Id at the first time 
-		if(IPNISourceId == null){
-			IPNISourceId = GNISupportingService.getIPNISourceId();
-		}
-		
-		//If GNI doesn't support the data source of IPNI, then do nothing.
-		if(IPNISourceId == null){
-			return null;
-		}
-		
-		//search name in GNI
-		String nameFromIPNIInLexicalGroup = GNISupportingService.searchLexicalGroupInGNI(scientificName,IPNISourceId);
+		//search for the name in IPNI with the Global Names verifier, matching its canonical form exactly or fuzzily
+		String nameFromIPNIInLexicalGroup = GNISupportingService.searchLexicalGroupInGNI(scientificName,GNISupportingService.getIPNISourceId());
 		if(nameFromIPNIInLexicalGroup == null){
 			return null;
 		}
 		
-		//parse name into scientific name and author by using the name parsing service in GNI
+		//parse name into scientific name and author by using the Global Names parser
 		return GNISupportingService.parseName(nameFromIPNIInLexicalGroup);
 	}
 	
@@ -446,7 +357,7 @@ public class IPNIService extends SciNameServiceParent {
 					
 					if(resolvedNameInfo == null || resolvedNameInfo.size()==0){
 						//failed to find it in GNI						
-						addToComment("Can't find the scientific name and authorship by searching in IPNI or in lexical group from IPNI in GNI.");
+						addToComment("Can't find the scientific name and authorship by searching in IPNI or with a match on the canonical form of the name in IPNI by the Global Names verifier.");
 					} else {
 						//found it in GNI
 						String resolvedScientificName = resolvedNameInfo.get(0);
@@ -457,13 +368,13 @@ public class IPNIService extends SciNameServiceParent {
 						id = handleSearchResults(searchResults);
 						if(id == null){
 							//failed to find the name got from GNI in the IPNI
-							addToComment("Found a name " + resolvedScientificName + " " + resolvedScientificNameAuthorship +" which is in the same lexical group as the searched scientific name and claimed by GNI to be in IPNI but failed to find this name in IPNI.");
+							addToComment("Found a name " + resolvedScientificName + " " + resolvedScientificNameAuthorship +" which matches the canonical form of the searched scientific name in IPNI (found by the Global Names verifier), but failed to find this name with its authorship.");
 						}else{
 							//correct the wrong scientific name or author by searching in both IPNI and GNI
 							IPNIlsid = constructIPNILSID(id); 
-							addToComment("Updated the scientific name (including authorship) with value found in GNI which is from IPNI and in the same lexicalgroup as the original term.  This is likely to represent an alternative form of the authorship than the authorship provided.");
+							addToComment("Updated the scientific name (including authorship) with a name from IPNI found by the Global Names verifier with a match on the canonical form of the original name.  This is likely to represent an alternative form of the authorship than the authorship provided.");
 							setCurationStatus(CurationComment.CURATED);
-							source = "IPNI/GNI";
+							source = "IPNI/Global Names Verifier";
 							result = true;
 							
 							validatedNameUsage.setScientificName(resolvedScientificName);
@@ -480,7 +391,7 @@ public class IPNIService extends SciNameServiceParent {
 				setCurationStatus(CurationComment.UNABLE_DETERMINE_VALIDITY);
 			}
 			if (!result) { 
-				addToComment("No match found in IPNI with failover to GNI.");
+				addToComment("No match found in IPNI with failover to the Global Names verifier.");
 			}			
 		return result;
 	}

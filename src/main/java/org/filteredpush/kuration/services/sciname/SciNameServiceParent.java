@@ -24,6 +24,7 @@ import edu.harvard.mcz.nametools.NameUsage;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Vector;
 
 import org.apache.commons.logging.Log;
@@ -31,15 +32,13 @@ import org.apache.commons.logging.LogFactory;
 import org.filteredpush.kuration.interfaces.INewScientificNameValidationService;
 import org.filteredpush.kuration.services.BaseCurationService;
 import org.filteredpush.kuration.util.*;
-import org.gbif.api.model.checklistbank.ParsedName;
-import org.gbif.nameparser.NameParser;
-import org.gbif.nameparser.UnparsableException;
+import org.gbif.nameparser.api.ParsedName;
 import org.kurator.akka.data.CurationStep;
 
 
 /**
  * Parent class for validation of Scientific Names against taxonomic or nomenclatural
- * services, with a failover to lookup in GNI and check of lexical group against services.  
+ * services, with a failover to a search for the canonical form of the name with the Global Names verifier.  
  * 
  * @author Tianhong Song
  * @author Paul J. Morris
@@ -79,7 +78,7 @@ public abstract class SciNameServiceParent extends BaseCurationService implement
     
     // private String GBIF_name_GUID = "";
     // Documented at http://api.gbif.org/
-    private final static String GBIF_GUID_Prefix = "http://api.gbif.org/v1/species/";
+    private final static String GBIF_GUID_Prefix = "https://api.gbif.org/v1/species/";
 
     protected static HashMap<String, CacheValue> sciNameCache = new HashMap<String, CacheValue>();
     boolean useCache = true;
@@ -251,22 +250,19 @@ public abstract class SciNameServiceParent extends BaseCurationService implement
 		   String parsedRank = null;
 
 		   // (1a) Check for hybrid (and find rank of input name)
-		   NameParser parser = new NameParser();
-		   try {
-			   ParsedName parse = parser.parse(scientificNameToValidate);
-			   if (parse!=null && parse.getRank()!=null) { 
-			       parsedRank = parse.getRank().toString();
-			   }
-			   logger.debug(parsedRank);
-		   } catch (UnparsableException e) {
+		   ParsedName parse = NameParsing.parse(scientificNameToValidate);
+		   if (parse!=null && parse.getRank()!=null) { 
+			   parsedRank = parse.getRank().toString();
+		   } else { 
 			   parsedRank = "unknown";
-			   if (e.getMessage().contains("Name of type HYBRID unparsable")) { 
+			   if (NameParsing.isHybridFormula(scientificNameToValidate)) { 
 				   String[] bits = scientificNameToValidate.split(" × ");
 				   if (bits.length==2) { 
 					   // TODO: Here we could check each of the parts.
 				   }
 			   }
 		   }
+		   logger.debug(parsedRank);
 
 		   // (2) perform internal consistency check
 		   HashMap<String, String> result1 = SciNameServiceUtil.checkConsistencyToAtomicField(scientificNameToValidate, genus, subgenus, specificEpithet, verbatimTaxonRank, taxonRank, infraspecificEpithet);
@@ -338,7 +334,7 @@ public abstract class SciNameServiceParent extends BaseCurationService implement
 			   // (4a) Try the global names resolver.
 			   logger.debug(result1.get("scientificName"));
 			   HashMap<String, String> result2 = SciNameServiceUtil.checkMisspelling(result1.get("scientificName"));
-			   addToServiceName("Global Name Resolver");
+			   addToServiceName("Global Names Verifier");
 			   addToComment(result2.get("comment"));
 			   setCurationStatus(new CurationStatus(result2.get("curationStatus")));
 
@@ -364,8 +360,13 @@ public abstract class SciNameServiceParent extends BaseCurationService implement
 							   setCurationStatus(CurationComment.CURATED);
 							   addToComment("The original SciName and Authorship are curated");
 						   }
-						   NameComparison comparison = validatedNameUsage.getAuthorComparator().compare(validatedNameUsage.getOriginalAuthorship(), validatedNameUsage.getAuthorship());
-						   double nameSimilarity = ICNafpAuthorNameComparator.stringSimilarity(validatedNameUsage.getScientificName(), validatedNameUsage.getOriginalScientificName());
+						   // Compare with the values provided, not with the name and authorship found by the Global Names verifier.
+						   String providedAuthor = authorToValidate==null ? "" : authorToValidate;
+						   if (validatedNameUsage.getAuthorComparator()==null) { 
+							   validatedNameUsage.setAuthorComparator(getAuthorNameComparator(providedAuthor, kingdom));
+						   }
+						   NameComparison comparison = validatedNameUsage.getAuthorComparator().compare(providedAuthor, validatedNameUsage.getAuthorship());
+						   double nameSimilarity = ICNafpAuthorNameComparator.stringSimilarity(validatedNameUsage.getScientificName(), scientificNameToValidate);
 						   double authorSimilarity = comparison.getSimilarity();
 						   String match = comparison.getMatchType();
 						   logger.debug(match);
@@ -415,16 +416,10 @@ public abstract class SciNameServiceParent extends BaseCurationService implement
 			   
 			   // add a comment if the proposed correction differs in rank from the name provided.
 			   if (getCurationStatus().toString().equals(CurationComment.CURATED.toString())) { 
-				   try {
-					   ParsedName cparse = parser.parse(this.getCorrectedScientificName());
-					   ParsedName oparse = parser.parse(scientificNameToValidate);
-					   if (!cparse.getRank().equals(oparse.getRank())) { 
-						   addToComment("Proposed correction is at a different rank than provided name.");
-					   }
-				   } catch (NullPointerException ex) { 
-					   logger.debug(ex.getMessage());
-				   } catch (UnparsableException e) {
-					   logger.error(e.getMessage());
+				   ParsedName cparse = NameParsing.parse(this.getCorrectedScientificName());
+				   ParsedName oparse = NameParsing.parse(scientificNameToValidate);
+				   if (cparse!=null && oparse!=null && cparse.getRank()!=null && !cparse.getRank().equals(oparse.getRank())) { 
+					   addToComment("Proposed correction is at a different rank than provided name.");
 				   }
 			   }
 		   } else {
@@ -512,14 +507,28 @@ public abstract class SciNameServiceParent extends BaseCurationService implement
         //System.err.println("remoteend#"+_id + "#" + System.currentTimeMillis());
         if(!hasResult){
             // no match was found, over to GNI
-        	addToServiceName("Global Name Index");
-            // access the GNI and try to get the name that is in the lexical group and from IPNI
+        	addToServiceName("Global Names Verifier");
+            if (author==null || author.trim().length()==0) {
+            	// Without an authorship, a name found in more than one kingdom is a hemihomonym:
+            	// don't pick one of them.
+            	try {
+            		Map<String, List<String>> authorships = GNISupportingService.authorshipsByKingdom(taxon);
+            		if (authorships.size()>1) {
+            			addToComment("The Global Names verifier finds " + taxon + " in more than one kingdom (" + authorships.toString() + "), it is a hemihomonym and authorship is needed to choose between them.");
+            			setCurationStatus(CurationComment.UNABLE_DETERMINE_VALIDITY);
+            			return false;
+            		}
+            	} catch (CurationException e) {
+            		logger.error(e.getMessage(),e);
+            	}
+            }
+            // find the name best matching the canonical form of the provided name in any data source
             Vector<String> resolvedNameInfo = null;
             try {
                 resolvedNameInfo = GNISupportingService.resolveDataSourcesNameInLexicalGroupFromGNIAny(taxon);
             } catch (CurationException e) {
             	logger.error(e.getMessage(),e);
-                addToComment("Fail to access GNI service");
+                addToComment("Failed to access the Global Names verifier");
                 failedAtGNI = true;
                 //return false;
             }
@@ -527,9 +536,9 @@ public abstract class SciNameServiceParent extends BaseCurationService implement
             if(failedAtGNI || resolvedNameInfo == null || resolvedNameInfo.size()==0){
                 //failed to find it in GNI
                 if(!failedAtGNI){
-                    addToComment("Can't find the scientific name and authorship by searching the lexical group in GNI.");
+                    addToComment("Can't find the scientific name and authorship by a match on its canonical form with the Global Names verifier.");
                 }//failover to GBIF Checklistbank Backbone
-                HashMap<String, String> result2 = SciNameServiceUtil.checklistBankNameSearch(taxon, author, taxonRank, kingdom, phylum, tclass, order, family, "d7dddbf4-2cf0-4f39-9b2a-bb099caae36c");
+                HashMap<String, String> result2 = SciNameServiceUtil.checklistBankNameSearch(taxon, author, taxonRank, kingdom, phylum, tclass, order, family, GBIFService.KEY_GBIFBACKBONE);
                 addToServiceName("GBIF CheckListBank Backbone");
                 addToComment(result2.get("comment"));
                 setCurationStatus(new CurationStatus(result2.get("curationStatus")));
@@ -557,7 +566,7 @@ public abstract class SciNameServiceParent extends BaseCurationService implement
                 if(!hasResult2){
                     //failed to find the name got from GNI in service
                     setCurationStatus(CurationComment.UNABLE_CURATED);
-                    addToComment("Found a name in the same lexical group as the searched scientific name but failed to find this name in remote service.");
+                    addToComment("Found a name matching the canonical form of the searched scientific name with the Global Names verifier but failed to find this name in remote service.");
                     logger.debug(getCurationStatus());
                 }else{
                 	// TODO: Not sure that we need to set this, nameSearchAgainstServices should set it.
@@ -565,7 +574,7 @@ public abstract class SciNameServiceParent extends BaseCurationService implement
                     //validatedNameUsage.setScientificName(resolvedScientificName);
                     //validatedNameUsage.setAuthorship(resolvedScientificNameAuthorship);
                     //GBIF_name_GUID = constructGBIFGUID(id);
-                    addToComment("Updated the scientific name (including authorship) with term found in GNI which is from IPNI and in the same lexicalgroup as the original term.");
+                    addToComment("Updated the scientific name (including authorship) with a name found by the Global Names verifier matching the canonical form of the original name.");
                     setCurationStatus(CurationComment.CURATED);
                 }
                 return true;

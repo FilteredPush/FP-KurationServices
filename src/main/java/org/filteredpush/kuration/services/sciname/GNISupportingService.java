@@ -1,7 +1,7 @@
-/** 
- * GNISupportingService.java 
- * 
- * Copyright 2012 President and Fellows of Harvard College
+/**
+ * GNISupportingService.java
+ *
+ * Copyright 2013-2026 President and Fellows of Harvard College
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -17,355 +17,516 @@
  */
 package org.filteredpush.kuration.services.sciname;
 
-import org.apache.commons.logging.Log;
-import org.apache.commons.logging.LogFactory;
-import org.apache.http.HttpResponse;
-import org.apache.http.NameValuePair;
-import org.apache.http.client.entity.UrlEncodedFormEntity;
-import org.apache.http.client.methods.HttpGet;
-import org.apache.http.client.methods.HttpPost;
-import org.apache.http.impl.client.DefaultHttpClient;
-import org.apache.http.message.BasicNameValuePair;
-import org.apache.http.params.CoreConnectionPNames;
-import org.apache.http.params.HttpParams;
-import org.dom4j.Document;
-import org.dom4j.DocumentException;
-import org.dom4j.Node;
-import org.dom4j.io.SAXReader;
-import org.filteredpush.kuration.util.CurationException;
-
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.URI;
 import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Vector;
 
+import org.apache.commons.logging.Log;
+import org.apache.commons.logging.LogFactory;
+import org.filteredpush.kuration.util.CurationException;
+import org.json.simple.JSONArray;
+import org.json.simple.JSONObject;
+import org.json.simple.parser.JSONParser;
+import org.json.simple.parser.ParseException;
+
 /**
- * Services provided by GNI, the global names index, an index of text strings of 
- * names of organisms.
- * 
- * Is not a child of SciNameServiceParent as GNI isn't a name validation
- * service.
- * 
- * @see SciNameServiceParent
- * 
+ * Access to the Global Names services: the GNverifier name verification service
+ * (https://verifier.globalnames.org/, API v1), which replaces the retired Global Names
+ * Index and Global Names Resolver, and the GNparser name parsing service
+ * (https://parser.globalnames.org/, API v1).
+ *
+ * GNverifier matches a name string against the names in many data sources, exactly or fuzzily
+ * (on the canonical form of the name, which takes the place of the lexical groups of the
+ * Global Names Index), and reports the best match, or all matches, optionally limited to
+ * a list of data sources.
+ *
  * @author Lei Dou
  * @author Paul J. Morris
- *
  */
 public class GNISupportingService {
-	
+
 	private static final Log logger = LogFactory.getLog(GNISupportingService.class);
 
-	
-	   /**
-	    * Parse name into scientific name and authorship using result returned from 
-	    * GNI's name parsing web service.
-	    * 
-	    * @param name Scientific Name string including authorship.
-	    * @return String vector containing the canonical scientificName as the first element and the
-	    * scientificNameAuthorship as the second element.
-	    * @throws CurationException on encountering problems with the web service call.
-	    */
-	   public static Vector<String> parseName(String name) throws CurationException {
-	       Vector<String> result = new Vector<String>();
-           org.apache.http.client.HttpClient httpclient = new DefaultHttpClient();
-           httpclient.getParams().setIntParameter(CoreConnectionPNames.SO_TIMEOUT,5000);
-           httpclient.getParams().setIntParameter(CoreConnectionPNames.CONNECTION_TIMEOUT,30000);
+	/** Base URL of the GNverifier API. */
+	public static final String GN_VERIFIER_URL = "https://verifier.globalnames.org/api/v1/";
+	/** Base URL of the GNparser API. */
+	public static final String GN_PARSER_URL = "https://parser.globalnames.org/api/v1/";
 
-           List<NameValuePair> parameters = new ArrayList<NameValuePair>();
-           parameters.add(new BasicNameValuePair("names", name));
+	/** GNverifier data source id for the Catalogue of Life. */
+	public static final int DATA_SOURCE_COL = 1;
+	/** GNverifier data source id for Index Fungorum. */
+	public static final int DATA_SOURCE_INDEX_FUNGORUM = 5;
+	/** GNverifier data source id for WoRMS. */
+	public static final int DATA_SOURCE_WORMS = 9;
+	/** GNverifier data source id for the GBIF Backbone Taxonomy. */
+	public static final int DATA_SOURCE_GBIF_BACKBONE = 11;
+	/** GNverifier data source id for IPNI. */
+	public static final int DATA_SOURCE_IPNI = 167;
 
-	       try {
-               HttpPost httpPost = new HttpPost(GNINameParsingURL);
-               HttpGet httpGet = new HttpGet(GNINameParsingURL + "?names=" + URLEncoder.encode(name, "UTF-8"));
-               httpPost.setEntity(new UrlEncodedFormEntity(parameters));
-               HttpResponse resp = httpclient.execute(httpGet);
-	           long statusCode = resp.getStatusLine().getStatusCode();
-	           if(statusCode!=200){
-	        	   logger.error(statusCode);
-	        	   logger.error(resp.getStatusLine().getReasonPhrase());
-	               throw new CurationException("Failed to parse name of "+ name+" by accessing GNI name parser service at: " +GNINameParsingURL);
-	           }           
-               InputStream reponseStream = resp.getEntity().getContent();
-	           
-	           //parse the output
-	           SAXReader reader = new SAXReader();
-	           Document document = reader.read(reponseStream);
-	           Node scientificNameNode = document.selectSingleNode("//node_key[fn:normalize-space(.)='canonical:']/following-sibling::node_value");
-	           Node scientificNameAuthorshipNode = document.selectSingleNode("//node_key[.='details']/following-sibling::node//node_key[fn:normalize-space(.)='authorship:']/following-sibling::node_value");
-	           
-	           if(scientificNameNode == null || scientificNameAuthorshipNode==null){
-	               // can't find the scientific name and the authorship by parsing the name
-	        	   // leave result as an empty vector. 
-	           } else { 
-	               result.add(scientificNameNode.getText());
-	               result.add(scientificNameAuthorshipNode.getText());
-	           } 
-	       } catch (IOException e) {
-	           throw new CurationException("Failed to get the IPNI source ID by accessing GNI service at: "+GNIResourceURL+" for: "+e.getMessage());
-	       } catch (DocumentException e) {
-	           throw new CurationException("Failed to get the IPNI source ID by parsing the response from GNI service at: "+GNIResourceURL+" for: "+e.getMessage());
-	       }       
-	       return result;
-	   }
-	   
-	   /**
-	    * Given a scientific name and the ID of a data source to GNI, return a name string that is in
-	    * the same lexical group and is also provided to GNI by the data source.  This method allows the
-	    * lexical groups of GNI to be used as a fuzzy match against names in authoritative data sources. 
-	    * 
-	    * @param scientificName the name for which to find a lexical group.
-	    * @param sourceID the GNI ID of the data source which must provide the returned name (or a pipe
-	    *    delimited list of GNI IDs for data sources).  
-	    * @return the scientific name string in the same lexical group as the scientificName provided
-	    * which is also a name provided to GNI by the sourceID.
-	    * @throws CurationException if unable to obtain a result from GNI
-	    */
-	   public static String searchLexicalGroupInGNI(String scientificName, String sourceID) throws CurationException{
-           org.apache.http.client.HttpClient httpclient = new DefaultHttpClient();
-           httpclient.getParams().setIntParameter(CoreConnectionPNames.SO_TIMEOUT,5000);
-           httpclient.getParams().setIntParameter(CoreConnectionPNames.CONNECTION_TIMEOUT,30000);
+	/** GNverifier match type for an exact match on the canonical form of the name. */
+	public static final String MATCH_EXACT = "Exact";
+	/** GNverifier match type for a fuzzy match on the canonical form of the name. */
+	public static final String MATCH_FUZZY = "Fuzzy";
+	/** GNverifier match type when no name was matched. */
+	public static final String MATCH_NONE = "NoMatch";
 
-           List<NameValuePair> parameters = new ArrayList<NameValuePair>();
-           parameters.add(new BasicNameValuePair("names", scientificName));
-           parameters.add(new BasicNameValuePair("best_match_only", "true"));
-           parameters.add(new BasicNameValuePair("data_source_ids", sourceID));
-	       
-	       logger.debug("Searching GNI for " + scientificName + " with limit of best_match_only and data_source_ids = " + sourceID);
-	       
-	       try {
-               HttpPost httpPost = new HttpPost(GNINameResolverURL);
-               httpPost.setEntity(new UrlEncodedFormEntity(parameters));
-               logger.debug(httpPost.getURI());
-               logger.debug(scientificName);
-               logger.debug(sourceID);
-               HttpResponse resp = httpclient.execute(httpPost);
-	           long statusCode = resp.getStatusLine().getStatusCode();
-	           if(statusCode!=200){
-	        	   logger.error(statusCode);
-	        	   logger.error(resp.getStatusLine().getReasonPhrase());
-	               throw new CurationException("Failed to search for the ScientificName in the same lexical group as "+ scientificName+" and from source "+sourceID+ " by accessing GNI service at: " +GNINameResolverURL);
-	           }           
-               InputStream reponseStream = resp.getEntity().getContent();
-	           
-	           //parse the output
-	           SAXReader reader = new SAXReader();
-	           Document document = reader.read(reponseStream);
-	           // logger.debug(document.asXML());
-	           // Node nameStringNode = document.selectSingleNode("/records/record/data_source_id[.="+sourceID+"]/following-sibling::name_string");
-	           // Node nameStringNode = document.selectSingleNode("/hash/data/datum/results/result/data_source_id[.="+sourceID+"]/following-sibling::name-string");
-	           Node nameStringNode = document.selectSingleNode("/hash/data/datum/results/result/name-string");
-	           if(nameStringNode == null){
-	        	   logger.debug("xml node not found");
-	               //can't find any name string which is in the same lexical group as the queried one and comes from IPNI
-	               return null;
-	           }           
-	           logger.debug("GNI match: " + nameStringNode.getText());
-	           return nameStringNode.getText();            
-	       } catch (IOException e) {
-	           throw new CurationException("Failed to get the IPNI source ID by accessing GNI service at: "+GNINameResolverURL+" for: "+e.getMessage());
-	       } catch (DocumentException e) {
-	           throw new CurationException("Failed to get the IPNI source ID by parsing the response from GNI service at: "+GNINameResolverURL+" for: "+e.getMessage());
-	       }           
-	   }		   
-	   
-	   
-	   /**
-	    * Given a scientific name return a name string that is the best match found in the global
-	    * names resolver.  This method allows name matches found in GNI to be used as a fuzzy match 
-	    * against names in authoritative data sources. 
-	    * 
-	    * @param scientificName the name for which to find a lexical group.
-	    * @return the scientific name string in the same lexical group as the scientificName provided
-	    * which is also a name provided to GNI by the sourceID.
-	    * @throws CurationException if unable to obtain a result from GNI
-	    */
-	   public static String searchAnyInGNI(String scientificName) throws CurationException{
-           org.apache.http.client.HttpClient httpclient = new DefaultHttpClient();
-           httpclient.getParams().setIntParameter(CoreConnectionPNames.SO_TIMEOUT,5000);
-           httpclient.getParams().setIntParameter(CoreConnectionPNames.CONNECTION_TIMEOUT,30000);
+	private static final String USER_AGENT = "FP-KurationServices/2.0 (+https://github.com/FilteredPush/FP-KurationServices)";
+	private static final Duration TIMEOUT = Duration.ofSeconds(30);
 
-           List<NameValuePair> parameters = new ArrayList<NameValuePair>();
-           parameters.add(new BasicNameValuePair("names", scientificName));
-           parameters.add(new BasicNameValuePair("best_match_only", "true"));
-	       
-	       //System.out.println("Searching GNI for " + scientificName + " with limit of dataSource = " + sourceID);
-	       
-	       try {
-               HttpPost httpPost = new HttpPost(GNINameResolverURL);
-               httpPost.setEntity(new UrlEncodedFormEntity(parameters));
-               logger.debug(httpPost.getURI());
-               logger.debug(scientificName);
-               HttpResponse resp = httpclient.execute(httpPost);
-	           long statusCode = resp.getStatusLine().getStatusCode();
-	           if(statusCode!=200){
-	        	   logger.error(statusCode);
-	        	   logger.error(resp.getStatusLine().getReasonPhrase());
-	               throw new CurationException("Failed to search for the ScientificName in the same lexical group as "+ scientificName+" and from any source by accessing GNI service at: " +GNINameResolverURL);
-	           }           
-               InputStream reponseStream = resp.getEntity().getContent();
-	           
-	           //parse the output
-	           SAXReader reader = new SAXReader();
-	           Document document = reader.read(reponseStream);
-	           logger.debug(document.asXML());
-	           // Node nameStringNode = document.selectSingleNode("/records/record/data_source_id[.="+sourceID+"]/following-sibling::name_string");
-	           // Node nameStringNode = document.selectSingleNode("/hash/data/datum/results/result/data_source_id[.="+sourceID+"]/following-sibling::name-string");
-	           Node nameStringNode = document.selectSingleNode("/hash/data/datum/results/result/name-string");
-	           if(nameStringNode == null){
-	        	   logger.debug("xml node not found");
-	               //can't find any name string which is in the same lexical group as the queried one and comes from IPNI
-	               return null;
-	           }           
-	           logger.debug("GNI match: " + nameStringNode.getText());
-	           return nameStringNode.getText();            
-	       } catch (IOException e) {
-	           throw new CurationException("Failed to get the IPNI source ID by accessing GNI service at: "+GNINameResolverURL+" for: "+e.getMessage());
-	       } catch (DocumentException e) {
-	           throw new CurationException("Failed to get the IPNI source ID by parsing the response from GNI service at: "+GNINameResolverURL+" for: "+e.getMessage());
-	       }           
-	   }	   
-	   
-	   /**
-	    * Fallback to GNI to look for matching name strings.  Finds the best matching name from GNI in 
-	    * any data source. 
-	    * 
-	    * @param scientificName the name to check.
-	    * @return a string vector containing the scientificName and the scientificNameAuthorship.
-	    * @throws CurationException in case of an error
-	    */
-	   public static Vector<String> resolveDataSourcesNameInLexicalGroupFromGNIAny(String scientificName) throws CurationException{
-		   
+	private static final HttpClient httpClient = HttpClient.newBuilder()
+			.connectTimeout(TIMEOUT)
+			.followRedirects(HttpClient.Redirect.NORMAL)
+			.build();
 
-		   Vector<String> result = null;
+	/** Cache of data source titles (and short titles), lower case, to their ids. */
+	private static Map<String,String> dataSourceIds = null;
 
-			//search name in GNI
-			String nameFromIPNIInLexicalGroup = searchAnyInGNI(scientificName);
-			if(nameFromIPNIInLexicalGroup != null){
-				//parse name into scientific name and author by using the name parsing service in GNI
-				result = parseName(nameFromIPNIInLexicalGroup);
-			} 
-	
-		   
-		   return result;
-	   }	   
-	   
-	   /**
-	    * Fallback to GNI to look for matching name strings.  Finds the lexical group matching the provided 
-	    * scientificName, then in that lexical group returns a name which has a data source in the
-	    * provided list.  Data sources are checked in sequence, and the first match of a data source is returned.  
-	    * 
-	    * @param scientificName the name to check.
-	    * @return a string vector containing the scientificName and the scientificNameAuthorship.
-	    * @throws CurationException in case of an error
-	    */
-	   public static Vector<String> resolveDataSourcesNameInLexicalGroupFromGNI(String scientificName) throws CurationException{
-		   
-		   ArrayList<String> sourcesToCheck = new ArrayList<String>();
-		   // List of targets, returns first matching target.
-		   sourcesToCheck.add("IPNI");
-		   sourcesToCheck.add("Index Fungorum");
-		   sourcesToCheck.add("WoRMS");
-		   sourcesToCheck.add("AmphibiaWeb");
-		   sourcesToCheck.add("AntWeb");
-		   sourcesToCheck.add("ZooKeys");
-		   sourcesToCheck.add("ZooBank");
-		   sourcesToCheck.add("Diatoms");
-		   sourcesToCheck.add("Catalog of Fishes");
-		   sourcesToCheck.add("Mantodea Species File");
-		   sourcesToCheck.add("Orthoptera Species File");
-		   sourcesToCheck.add("The Mammal Species of The World");
-		   sourcesToCheck.add("The International Plant Names Index");
-		   sourcesToCheck.add("World Register of Marine Species");
-		   sourcesToCheck.add("The International Plant Names Index");
-		   sourcesToCheck.add("The Paleobiology Database");
+	/**
+	 * One match of a name string against a data source, as reported by GNverifier.
+	 */
+	public static class Verification {
+		private final String matchType;
+		private final int dataSourceId;
+		private final String dataSourceTitle;
+		private final String recordId;
+		private final String outlink;
+		private final String matchedName;
+		private final String matchedCanonical;
+		private final String matchedCanonicalSimple;
+		private final String currentName;
+		private final String currentCanonical;
+		private final String taxonomicStatus;
+		private final boolean synonym;
+		private final int editDistance;
+		private final String classificationPath;
+		private final String classificationRanks;
 
-		   Vector<String> result = null;
-		   
-		   StringBuilder dataSourceIds = new StringBuilder(); 
-		   Iterator<String> i = sourcesToCheck.iterator();
-		   while (i.hasNext()) { 
-			   String source = i.next();
-			   String dataSourceId = null;
-			   dataSourceId = GNISupportingService.getGNIDataSourceID(source);
+		Verification(String nameMatchType, JSONObject result) {
+			String resultMatchType = value(result, "matchType");
+			this.matchType = resultMatchType.length() > 0 ? resultMatchType : nameMatchType;
+			this.dataSourceId = intValue(result, "dataSourceId");
+			this.dataSourceTitle = value(result, "dataSourceTitleShort");
+			this.recordId = value(result, "recordId");
+			this.outlink = value(result, "outlink");
+			this.matchedName = value(result, "matchedName");
+			this.matchedCanonical = value(result, "matchedCanonicalFull");
+			this.matchedCanonicalSimple = value(result, "matchedCanonicalSimple");
+			this.currentName = value(result, "currentName");
+			this.currentCanonical = value(result, "currentCanonicalFull");
+			this.taxonomicStatus = value(result, "taxonomicStatus");
+			this.synonym = Boolean.parseBoolean(value(result, "isSynonym"));
+			this.editDistance = intValue(result, "editDistance");
+			this.classificationPath = value(result, "classificationPath");
+			this.classificationRanks = value(result, "classificationRanks");
+		}
 
-			   //If GNI doesn't support the data source of IPNI, then do nothing.
-			   if(dataSourceId != null){
-				   if (dataSourceIds.length()>0) { dataSourceIds.append("|"); } 
-				   dataSourceIds.append(dataSourceId);
-			   }
-		   }
-		   
-		   //search name in GNI
-		   String nameFromIPNIInLexicalGroup = searchLexicalGroupInGNI(scientificName,dataSourceIds.toString());
-		   if(nameFromIPNIInLexicalGroup != null){
-			   //parse name into scientific name and author by using the name parsing service in GNI
-				result = parseName(nameFromIPNIInLexicalGroup);
-		   } 
-		   
-		   return result;
-	   }   
-	   
-	   /**
-	    * Find the ID of a GNI data source from the data source title (e.g. IPNI, WoRMS, Index Fungorum, 
-	    * AmphibiaWeb, AntWeb, ZooKeys, Diatoms, Catalog of Fishes
-	    * 
-	    * @param title of the service
-	    * @return the idNode value of the data source
-        * @throws CurationException on a problem with the GNI service
-	    */
-	   public static String getGNIDataSourceID(String title)  throws CurationException  {
-           org.apache.http.client.HttpClient httpclient = new DefaultHttpClient();
-           httpclient.getParams().setIntParameter(CoreConnectionPNames.SO_TIMEOUT,5000);
-           httpclient.getParams().setIntParameter(CoreConnectionPNames.CONNECTION_TIMEOUT,30000);
+		/** @return the GNverifier match type, e.g. Exact, Fuzzy, PartialExact, PartialFuzzy. */
+		public String getMatchType() { return matchType; }
+		/** @return the GNverifier id of the data source. */
+		public int getDataSourceId() { return dataSourceId; }
+		/** @return the short title of the data source. */
+		public String getDataSourceTitle() { return dataSourceTitle; }
+		/** @return the identifier of the record in the data source. */
+		public String getRecordId() { return recordId; }
+		/** @return a link to the record in the data source, may be empty. */
+		public String getOutlink() { return outlink; }
+		/** @return the matched name with its authorship. */
+		public String getMatchedName() { return matchedName; }
+		/** @return the canonical form of the matched name, with rank markers. */
+		public String getMatchedCanonical() { return matchedCanonical; }
+		/** @return the canonical form of the matched name, without rank markers. */
+		public String getMatchedCanonicalSimple() { return matchedCanonicalSimple; }
+		/** @return the name currently used for the taxon in the data source, with its authorship. */
+		public String getCurrentName() { return currentName; }
+		/** @return the canonical form of the current name. */
+		public String getCurrentCanonical() { return currentCanonical; }
+		/** @return the taxonomic status of the matched name in the data source. */
+		public String getTaxonomicStatus() { return taxonomicStatus; }
+		/** @return true if the data source treats the matched name as a synonym. */
+		public boolean isSynonym() { return synonym; }
+		/** @return the edit distance between the canonical forms of the input and matched names. */
+		public int getEditDistance() { return editDistance; }
+		/** @return the classification of the taxon, names separated by |. */
+		public String getClassificationPath() { return classificationPath; }
+		/** @return the ranks of the names in the classification path, separated by |. */
+		public String getClassificationRanks() { return classificationRanks; }
 
-	       try {
-               HttpGet method = new HttpGet(GNIResourceURL);
-               HttpResponse resp = httpclient.execute(method);
-               long statusCode = resp.getStatusLine().getStatusCode();
-	           if(statusCode!=200){
-	        	   System.out.println(GNIResourceURL + "is returning status " + Long.toString(statusCode));
-	               throw new CurationException("Failed to get the " + title + " source ID by accessing GNI service at: "+GNIResourceURL);
-	           }           
-               InputStream reponseStream = resp.getEntity().getContent();
-	           
-	           //parse the output
-	           SAXReader reader = new SAXReader();
-	           Document document = reader.read(reponseStream);
-	           //  System.out.println(document.asXML());
-	           Node idNode = document.selectSingleNode("/data_sources/data_source/title[.='"+title+"']/preceding-sibling::id");
-	           if(idNode == null){
-	               //can't find data source by title
-	               return null;
-	           }           
-	           return idNode.getText();            
-	       } catch (IOException e) {
-	    	   System.out.println("GNIsupportingService [e1]: " + e.getMessage());
-	           throw new CurationException("Failed to get the "+ title +" source ID by accessing GNI service at: "+GNIResourceURL+" for: "+e.getMessage());
-	       } catch (DocumentException e) {
-	    	   System.out.println("GNIsupportingService [e2]: " + e.getMessage());
-	           throw new CurationException("Failed to get the "+ title +" source ID by parsing the response from GNI service at: "+GNIResourceURL+" for: "+e.getMessage());
-	       } 	   
-	   }
-	   
-	   /**
-	    * Wrapper for getGNIDataSourceID("IPNI"). 
-	    * @return GNI dataSourceID for data source with the title IPNI.
-	    * @throws CurationException if unable to get the IPNI source id in GNI
-	    */
-	   public static String getIPNISourceId() throws CurationException {
-		   return getGNIDataSourceID("IPNI");         
-	   }	   
-	   
-	   private final static String GNIResourceURL = "http://gni.globalnames.org/data_sources.xml";
-	   //private final static String GNINameResolverURL = "http://gni.globalnames.org/name_resolver.xml";
-	   private final static String GNINameResolverURL = "http://resolver.globalnames.org/name_resolvers.xml";
-	   private final static String GNINameParsingURL = "http://gni.globalnames.org/parsers.xml";	   
+		/** @return the authorship of the matched name, the matched name less its canonical form. */
+		public String getMatchedAuthorship() {
+			return authorshipOf(matchedName, matchedCanonical);
+		}
 
-	   
-	   
+		/** @return the authorship of the current name. */
+		public String getCurrentAuthorship() {
+			return authorshipOf(currentName, currentCanonical);
+		}
+
+		/**
+		 * @param rank name of a rank, e.g. kingdom, family
+		 * @return the name at that rank in the classification path, or an empty string
+		 */
+		public String getClassificationAt(String rank) {
+			if (classificationPath.length() == 0 || classificationRanks.length() == 0) {
+				return "";
+			}
+			String[] names = classificationPath.split("\\|");
+			String[] ranks = classificationRanks.split("\\|");
+			for (int i = 0; i < ranks.length && i < names.length; i++) {
+				if (ranks[i].equalsIgnoreCase(rank)) {
+					return names[i];
+				}
+			}
+			return "";
+		}
+
+		/** @return true if the canonical form of the input name was matched exactly. */
+		public boolean isExact() {
+			return MATCH_EXACT.equals(matchType);
+		}
+
+		/** @return true if the canonical form of the input name was matched fuzzily. */
+		public boolean isFuzzy() {
+			return MATCH_FUZZY.equals(matchType);
+		}
+	}
+
+	/**
+	 * Obtain the authorship part of a name string given its canonical form.
+	 *
+	 * @param name the name string with authorship
+	 * @param canonical the canonical form of the name
+	 * @return the remainder of the name after the canonical form, or an empty string
+	 */
+	static String authorshipOf(String name, String canonical) {
+		if (name == null || canonical == null || canonical.length() == 0) {
+			return "";
+		}
+		if (name.startsWith(canonical)) {
+			return name.substring(canonical.length()).trim();
+		}
+		return "";
+	}
+
+	/**
+	 * Verify a name string with GNverifier.
+	 *
+	 * @param nameString the name to verify
+	 * @param dataSourceIds the data sources to limit the results to, none for any source
+	 * @param allMatches if true, return every match in the listed sources, otherwise only the best one
+	 * @return the matches found, an empty list if none
+	 * @throws CurationException if the service can not be reached or its response not read
+	 */
+	public static List<Verification> verify(String nameString, List<Integer> dataSourceIds, boolean allMatches) throws CurationException {
+		List<Verification> result = new ArrayList<Verification>();
+		if (nameString == null || nameString.trim().length() == 0) {
+			return result;
+		}
+		StringBuilder url = new StringBuilder(GN_VERIFIER_URL).append("verifications/")
+				.append(URLEncoder.encode(nameString.trim(), StandardCharsets.UTF_8).replace("+", "%20"));
+		List<String> query = new ArrayList<String>();
+		if (dataSourceIds != null && dataSourceIds.size() > 0) {
+			StringBuilder ids = new StringBuilder();
+			for (Integer id : dataSourceIds) {
+				if (ids.length() > 0) { ids.append(","); }
+				ids.append(id);
+			}
+			query.add("data_sources=" + ids);
+		}
+		if (allMatches) {
+			query.add("all_matches=true");
+		}
+		if (query.size() > 0) {
+			url.append("?").append(String.join("&", query));
+		}
+		JSONObject response = (JSONObject) getJson(url.toString());
+		JSONArray names = (JSONArray) response.get("names");
+		if (names == null || names.isEmpty()) {
+			return result;
+		}
+		JSONObject name = (JSONObject) names.get(0);
+		String matchType = value(name, "matchType");
+		if (matchType.equals(MATCH_NONE)) {
+			return result;
+		}
+		JSONArray results = (JSONArray) name.get("results");
+		if (results != null) {
+			Iterator<?> i = results.iterator();
+			while (i.hasNext()) {
+				result.add(new Verification(matchType, (JSONObject) i.next()));
+			}
+		} else if (name.get("bestResult") != null) {
+			result.add(new Verification(matchType, (JSONObject) name.get("bestResult")));
+		}
+		return result;
+	}
+
+	/**
+	 * Verify a name string with GNverifier, returning the best match only.
+	 *
+	 * @param nameString the name to verify
+	 * @param dataSourceIds the data sources to limit the result to, none for any source
+	 * @return the best match, or null if none was found
+	 * @throws CurationException if the service can not be reached or its response not read
+	 */
+	public static Verification verifyBest(String nameString, List<Integer> dataSourceIds) throws CurationException {
+		List<Verification> matches = verify(nameString, dataSourceIds, false);
+		if (matches.isEmpty()) {
+			return null;
+		}
+		return matches.get(0);
+	}
+
+	/**
+	 * Parse a scientific name into its canonical form and authorship with GNparser.
+	 *
+	 * @param name the name to parse
+	 * @return a vector containing the canonical form of the name and its authorship, empty if
+	 *   the name could not be parsed.
+	 * @throws CurationException if the service can not be reached or its response not read
+	 */
+	public static Vector<String> parseName(String name) throws CurationException {
+		Vector<String> result = new Vector<String>();
+		if (name == null || name.trim().length() == 0) {
+			return result;
+		}
+		String url = GN_PARSER_URL + URLEncoder.encode(name.trim(), StandardCharsets.UTF_8).replace("+", "%20");
+		JSONArray response = (JSONArray) getJson(url);
+		if (response.isEmpty()) {
+			return result;
+		}
+		JSONObject parsed = (JSONObject) response.get(0);
+		if (!Boolean.parseBoolean(value(parsed, "parsed"))) {
+			return result;
+		}
+		JSONObject canonical = (JSONObject) parsed.get("canonical");
+		String canonicalName = canonical == null ? "" : value(canonical, "full");
+		String authorship = "";
+		JSONObject authorshipObject = (JSONObject) parsed.get("authorship");
+		if (authorshipObject != null) {
+			authorship = value(authorshipObject, "verbatim");
+		}
+		if (canonicalName.length() > 0) {
+			result.add(canonicalName);
+			result.add(authorship);
+		}
+		return result;
+	}
+
+	/**
+	 * Find the name, with its authorship, that best matches a scientific name (exactly or fuzzily,
+	 * on its canonical form) in a set of data sources.
+	 *
+	 * @param scientificName the name to search for
+	 * @param sourceID one or more GNverifier data source ids, separated by | or commas
+	 * @return the matched name with its authorship, or null if there is no match
+	 * @throws CurationException if the service can not be reached or its response not read
+	 */
+	public static String searchLexicalGroupInGNI(String scientificName, String sourceID) throws CurationException {
+		List<Integer> ids = new ArrayList<Integer>();
+		if (sourceID != null) {
+			for (String id : sourceID.split("[|,]")) {
+				if (id.trim().length() > 0) {
+					try {
+						ids.add(Integer.valueOf(id.trim()));
+					} catch (NumberFormatException e) {
+						throw new CurationException("Not a Global Names data source id: " + id);
+					}
+				}
+			}
+		}
+		logger.debug("Searching GNverifier for " + scientificName + " in data sources " + ids);
+		Verification match = verifyBest(scientificName, ids);
+		if (match == null || match.getMatchedName().length() == 0) {
+			return null;
+		}
+		logger.debug("GNverifier match: " + match.getMatchedName());
+		return match.getMatchedName();
+	}
+
+	/**
+	 * Find the name, with its authorship, that best matches a scientific name in any data source.
+	 *
+	 * @param scientificName the name to search for
+	 * @return the matched name with its authorship, or null if there is no match
+	 * @throws CurationException if the service can not be reached or its response not read
+	 */
+	public static String searchAnyInGNI(String scientificName) throws CurationException {
+		Verification match = verifyBest(scientificName, Collections.emptyList());
+		if (match == null || match.getMatchedName().length() == 0) {
+			return null;
+		}
+		return match.getMatchedName();
+	}
+
+	/**
+	 * Find the name that best matches a scientific name in any data source, as a canonical
+	 * name and authorship.
+	 *
+	 * @param scientificName the name to search for
+	 * @return a vector containing the matched name and its authorship, or null if there is no match
+	 * @throws CurationException if the service can not be reached or its response not read
+	 */
+	public static Vector<String> resolveDataSourcesNameInLexicalGroupFromGNIAny(String scientificName) throws CurationException {
+		Verification match = verifyBest(scientificName, Collections.emptyList());
+		return asNameAndAuthorship(match);
+	}
+
+	/**
+	 * Find the name that best matches a scientific name in the nomenclators and taxonomic
+	 * databases preferred for validating names (IPNI, Index Fungorum, WoRMS, the Catalogue of Life),
+	 * as a canonical name and authorship.
+	 *
+	 * @param scientificName the name to search for
+	 * @return a vector containing the matched name and its authorship, or null if there is no match
+	 * @throws CurationException if the service can not be reached or its response not read
+	 */
+	public static Vector<String> resolveDataSourcesNameInLexicalGroupFromGNI(String scientificName) throws CurationException {
+		List<Integer> sources = new ArrayList<Integer>();
+		sources.add(DATA_SOURCE_IPNI);
+		sources.add(DATA_SOURCE_INDEX_FUNGORUM);
+		sources.add(DATA_SOURCE_WORMS);
+		sources.add(DATA_SOURCE_COL);
+		Verification match = verifyBest(scientificName, sources);
+		return asNameAndAuthorship(match);
+	}
+
+	/**
+	 * Find the kingdoms in which a canonical name is found, as an exact match, in the
+	 * Catalogue of Life, the GBIF Backbone Taxonomy and WoRMS, with the authorships found
+	 * in each.  A name found in more than one kingdom is a hemihomonym, and needs its
+	 * authorship (or other context) to tell which name is meant.  Authorships that differ
+	 * only in case, spacing or punctuation (e.g. "de Laub." and "DeLaub.") are listed once.
+	 *
+	 * @param canonicalName a canonical name, without authorship
+	 * Kingdoms where no authorship was found are left out; Metazoa is counted as Animalia
+	 * and Viridiplantae as Plantae.
+	 *
+	 * @return the authorships found, by kingdom, empty if the name was not found
+	 *   with a classification and authorship.
+	 * @throws CurationException if the service can not be reached or its response not read
+	 */
+	public static Map<String, List<String>> authorshipsByKingdom(String canonicalName) throws CurationException {
+		List<Integer> sources = new ArrayList<Integer>();
+		sources.add(DATA_SOURCE_COL);
+		sources.add(DATA_SOURCE_GBIF_BACKBONE);
+		sources.add(DATA_SOURCE_WORMS);
+		Map<String, List<String>> result = new LinkedHashMap<String, List<String>>();
+		Map<String, List<String>> seen = new HashMap<String, List<String>>();
+		for (Verification match : verify(canonicalName, sources, true)) {
+			String kingdom = match.getClassificationAt("kingdom");
+			if (kingdom.equals("Metazoa")) {
+				kingdom = "Animalia";
+			} else if (kingdom.equals("Viridiplantae")) {
+				kingdom = "Plantae";
+			}
+			String authorship = match.getMatchedAuthorship();
+			String key = authorship.toLowerCase().replaceAll("[^\\p{L}\\p{N}]", "");
+			if (key.length() > 0 && match.isExact() && kingdom.length() > 0 && match.getMatchedCanonicalSimple().equals(canonicalName.trim())) {
+				if (!result.containsKey(kingdom)) {
+					result.put(kingdom, new ArrayList<String>());
+					seen.put(kingdom, new ArrayList<String>());
+				}
+				if (!seen.get(kingdom).contains(key)) {
+					seen.get(kingdom).add(key);
+					result.get(kingdom).add(authorship);
+				}
+			}
+		}
+		return result;
+	}
+
+	private static Vector<String> asNameAndAuthorship(Verification match) {
+		if (match == null || match.getMatchedCanonical().length() == 0) {
+			return null;
+		}
+		Vector<String> result = new Vector<String>();
+		result.add(match.getMatchedCanonical());
+		result.add(match.getMatchedAuthorship());
+		return result;
+	}
+
+	/**
+	 * Look up the GNverifier id of a data source from its title or short title.
+	 *
+	 * @param title the title or short title of the data source, e.g. IPNI, WoRMS, Index Fungorum
+	 * @return the id of the data source as a string, or null if no data source has that title
+	 * @throws CurationException if the service can not be reached or its response not read
+	 */
+	public static String getGNIDataSourceID(String title) throws CurationException {
+		if (title == null) {
+			return null;
+		}
+		synchronized (GNISupportingService.class) {
+			if (dataSourceIds == null) {
+				Map<String,String> ids = new HashMap<String,String>();
+				JSONArray sources = (JSONArray) getJson(GN_VERIFIER_URL + "data_sources");
+				Iterator<?> i = sources.iterator();
+				while (i.hasNext()) {
+					JSONObject source = (JSONObject) i.next();
+					String id = value(source, "id");
+					String shortTitle = value(source, "titleShort").toLowerCase();
+					String longTitle = value(source, "title").toLowerCase();
+					if (shortTitle.length() > 0) { ids.putIfAbsent(shortTitle, id); }
+					if (longTitle.length() > 0) { ids.putIfAbsent(longTitle, id); }
+				}
+				dataSourceIds = ids;
+			}
+			return dataSourceIds.get(title.trim().toLowerCase());
+		}
+	}
+
+	/**
+	 * @return the GNverifier id of IPNI
+	 */
+	public static String getIPNISourceId() {
+		return Integer.toString(DATA_SOURCE_IPNI);
+	}
+
+	private static Object getJson(String url) throws CurationException {
+		HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+				.timeout(TIMEOUT)
+				.header("Accept", "application/json")
+				.header("User-Agent", USER_AGENT)
+				.GET().build();
+		try {
+			HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			if (response.statusCode() != 200) {
+				throw new CurationException("Global Names service returned HTTP status " + response.statusCode() + " for " + url);
+			}
+			return new JSONParser().parse(response.body());
+		} catch (IOException e) {
+			throw new CurationException("Unable to reach the Global Names service at " + url + ": " + e.getMessage());
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			throw new CurationException("Interrupted while waiting for the Global Names service: " + e.getMessage());
+		} catch (ParseException | ClassCastException e) {
+			throw new CurationException("Unable to read the response of the Global Names service at " + url + ": " + e.getMessage());
+		}
+	}
+
+	private static String value(JSONObject json, String key) {
+		Object value = json.get(key);
+		return value == null ? "" : value.toString();
+	}
+
+	private static int intValue(JSONObject json, String key) {
+		Object value = json.get(key);
+		if (value instanceof Number) {
+			return ((Number) value).intValue();
+		}
+		return -1;
+	}
 }

@@ -53,7 +53,7 @@ public class GBIFService extends SciNameServiceParent {
 	
 	private static final Log logger = LogFactory.getLog(GBIFService.class);
 	
-	public static final String GBIF_SERVICE = "http://api.gbif.org/v1";
+	public static final String GBIF_SERVICE = "https://api.gbif.org/v1";
 	
 	public static final String KEY_GBIFBACKBONE = "d7dddbf4-2cf0-4f39-9b2a-bb099caae36c";
 	public static final String KEY_IPNI = "046bbc50-cae2-47ff-aa43-729fbf53f7c5";
@@ -115,7 +115,7 @@ public class GBIFService extends SciNameServiceParent {
 		URL url;
 		try {
 			//url = new URL(GBIF_SERVICE + "/name_usage/" + taxon + "?limit=100&" + datasetKey);
-			url = new URL(GBIF_SERVICE + "/species/?name=" + taxon + "?limit=100&" + datasetKey);
+			url = new URL(GBIF_SERVICE + "/species/?name=" + URLEncoder.encode(taxon,"UTF-8") + "&limit=100&" + datasetKey);
 			URLConnection connection = url.openConnection();
 			String line;
 			BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream()));
@@ -419,7 +419,7 @@ public class GBIFService extends SciNameServiceParent {
 			// result.setScientificName(result.getScientificName().replaceAll(result.getAuthorship() + "$", ""));
 			validatedNameUsage.setScientificName(validatedNameUsage.getCanonicalName());
 			// set a guid for the gbif records
-			validatedNameUsage.setGuid("http://api.gbif.org/v1/species/" + Integer.toString(validatedNameUsage.getKey()));
+			validatedNameUsage.setGuid("https://api.gbif.org/v1/species/" + Integer.toString(validatedNameUsage.getKey()));
 		}
 		if (!result) { 
 			addToComment("No match found in " + targetDataSetName + ".");
