@@ -17,8 +17,9 @@ event_date_qc 3.2, sci_name_qc 1.3, geo_ref_qc 2.2).  Services whose remote back
 and the others moved to the current interfaces of their back ends.  It is not a drop-in replacement for 1.x:
 
 * Names are checked against the [Global Names verifier](https://verifier.globalnames.org/) (and parsed with the
-  Global Names parser) in place of the retired Global Names resolver and Global Names Index.  The IPNI and
-  Index Fungorum services look names up through the Global Names verifier; the Catalogue of Life service uses
+  Global Names parser) in place of the retired Global Names resolver and Global Names Index.  The IPNI service
+  queries the [IPNI API](https://www.ipni.org/api/1/), failing over to the IPNI names held by the Global Names
+  verifier; the Index Fungorum service looks names up through the Global Names verifier; the Catalogue of Life service uses
   the ChecklistBank API (through sci_name_qc), the WoRMS service the WoRMS REST API.  Without an authorship,
   a name the Global Names verifier finds in more than one kingdom (a hemihomonym) is not resolved to one of them.
 * Names are parsed with the GBIF name parser 3.x.  The name tools in `edu.harvard.mcz.nametools` come from sci_name_qc.

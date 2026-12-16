@@ -27,7 +27,19 @@ import org.apache.commons.logging.LogFactory;
 import org.filteredpush.kuration.util.CurationComment;
 import org.filteredpush.kuration.util.CurationException;
 import org.filteredpush.kuration.util.SciNameCacheValue;
+import org.json.simple.JSONArray;
+import org.json.simple.JSONObject;
+import org.json.simple.parser.JSONParser;
+import org.json.simple.parser.ParseException;
 
+import java.io.IOException;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -36,8 +48,9 @@ import java.util.Vector;
 
 /**
  * Provides support for scientific name validation against IPNI, the International Plant Names Index,
- * through the Global Names verifier, which holds the IPNI names (as its data source 
- * {@link GNISupportingService#DATA_SOURCE_IPNI}).
+ * through the IPNI API, with a failover to the IPNI names held by the Global Names verifier (its data 
+ * source {@link GNISupportingService#DATA_SOURCE_IPNI}), which also supplies matches on the canonical 
+ * form of misspelled names.
  * 
  * @author Lei Dou
  * @author mole
@@ -48,6 +61,19 @@ public class IPNIService extends SciNameServiceParent {
 	private static final Log logger = LogFactory.getLog(IPNIService.class);
 	
 	private final static String ipniLSIDPrefix = "urn:lsid:ipni.org:names:";
+
+	/** The IPNI API, as used by Kew's pykew client. */
+	public static final String IPNI_API_URL = "https://www.ipni.org/api/1/";
+
+	private static final String USER_AGENT = "FP-KurationServices/2.0 (+https://github.com/FilteredPush/FP-KurationServices)";
+
+	private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
+			.connectTimeout(Duration.ofSeconds(20))
+			.followRedirects(HttpClient.Redirect.NORMAL)
+			.build();
+
+	/** Infraspecific rank markers, as a regular expression matching one surrounded by spaces. */
+	private static final String RANK_MARKERS = " (subsp|ssp|var|subvar|f|forma|subf|nothosubsp|nothovar|convar|prol|lusus|monstr)\\.? ";
 	
 	private String IPNIlsid = null;	
 	private boolean homonymFlag = false;
@@ -74,32 +100,35 @@ public class IPNIService extends SciNameServiceParent {
 	}
 	
 	/**
-	 * Search IPNI (through the Global Names verifier) for a scientificName, obtain a list of zero to 
-	 * many matches where the authorship is an exact match (ignoring spaces), or is a matching
-	 * abbreviation of the provided authorship.
+	 * Search IPNI for a scientificName, obtain a list of zero to many matches where the
+	 * authorship is an exact match (ignoring spaces), or is a matching abbreviation of the
+	 * provided authorship.  Queries the IPNI API ({@value #IPNI_API_URL}); if IPNI can not
+	 * be reached, fails over to the IPNI names held by the Global Names verifier.
 	 * 
 	 * @param taxon the scientific name to check
 	 * @param author the author to find amongst the results
 	 * @return a list of NameUsage instances on for each case of a matching name and authorship
-	 * @throws CurationException if unable to connect with the Global Names verifier.
+	 * @throws CurationException if unable to connect with either IPNI or the Global Names verifier.
 	 */
 	public List<NameUsage> plantNameSearch(String taxon, String author) throws CurationException { 
 		List<NameUsage> result = new ArrayList<NameUsage>();
 		if (taxon==null || taxon.trim().length()==0) { 
 			return result;
 		}
-		List<Integer> sources = new ArrayList<Integer>();
-		sources.add(GNISupportingService.DATA_SOURCE_IPNI);
-		List<GNISupportingService.Verification> matches = GNISupportingService.verify(taxon, sources, true);
-		Iterator<GNISupportingService.Verification> i = matches.iterator();
+		List<String[]> found;
+		try { 
+			found = searchIPNI(taxon);
+		} catch (CurationException e) { 
+			logger.warn("IPNI API unavailable, failing over to the Global Names verifier: " + e.getMessage());
+			addToComment("IPNI could not be reached (" + e.getMessage() + "), checked the IPNI names held by the Global Names verifier.");
+			found = searchIPNIThroughGlobalNames(taxon);
+		}
+		Iterator<String[]> i = found.iterator();
 		while (i.hasNext()) { 
-			GNISupportingService.Verification match = i.next();
-			if (!match.isExact()) { 
-				continue;
-			}
-			String foundId = ipniIdOf(match);
-			String foundTaxon = match.getMatchedCanonical();
-			String foundAuthor = match.getMatchedAuthorship();
+			String[] aName = i.next();
+			String foundId = aName[0];
+			String foundTaxon = aName[1];
+			String foundAuthor = aName[2];
 			logger.debug(foundTaxon);
 			logger.debug(foundAuthor);
 			NameUsage usage = new NameUsage();
@@ -114,7 +143,7 @@ public class IPNIService extends SciNameServiceParent {
 			logger.debug(comparison.getSimilarity());
 			usage.setAuthorshipStringEditDistance(comparison.getSimilarity());
 			usage.setMatchDescription(comparison.getMatchType());
-			if(     foundTaxon.toLowerCase().equals(taxon.toLowerCase().trim()) 
+			if(     sameName(foundTaxon, taxon) 
 					&&
 					(
 					  comparison.getMatchType().equals(NameComparison.MATCH_EXACT)
@@ -131,6 +160,127 @@ public class IPNIService extends SciNameServiceParent {
 			{
 				logger.debug("Matched");
 				result.add(usage);
+			}
+		}
+		return result;
+	}
+
+	/**
+	 * Search the IPNI API for the names that match a scientific name exactly, ignoring case, 
+	 * spacing, and (when the provided name has none) the rank marker of an infraspecific name.  
+	 * Suppressed records are left out, and of several records with the same name and authorship 
+	 * (IPNI holds some duplicates) only the first is kept.
+	 * 
+	 * @param taxon the scientific name to search for, without authorship
+	 * @return a list of {IPNI id, name, authorship} for each name found, in the order IPNI returned them.
+	 * @throws CurationException if IPNI can not be reached or its response not read.
+	 */
+	public static List<String[]> searchIPNI(String taxon) throws CurationException { 
+		String name = taxon.trim().replaceAll("\\s+", " ");
+		int words = name.split(" ").length;
+		String filter;
+		if (words==1) { 
+			filter = "f_familial,f_infrafamilial,f_generic,f_infrageneric";
+		} else if (words==2 && !name.contains("×")) { 
+			filter = "f_specific";
+		} else { 
+			filter = "f_infraspecific,f_specific";
+		}
+		String url = IPNI_API_URL + "search?perPage=500"
+				+ "&q=" + URLEncoder.encode("scientific name:" + name, StandardCharsets.UTF_8)
+				+ "&f=" + URLEncoder.encode(filter, StandardCharsets.UTF_8);
+		JSONObject response = getJSON(url);
+		List<String[]> result = new ArrayList<String[]>();
+		List<String> seen = new ArrayList<String>();
+		Object results = response.get("results");
+		if (results instanceof JSONArray) { 
+			for (Object o : (JSONArray) results) { 
+				if (!(o instanceof JSONObject)) { continue; }
+				JSONObject record = (JSONObject) o;
+				if (!"citation".equals(record.get("recordType")) || Boolean.TRUE.equals(record.get("suppressed"))) { 
+					continue;
+				}
+				String id = stringValue(record.get("id"));
+				String foundName = stringValue(record.get("name"));
+				String foundAuthor = stringValue(record.get("authors"));
+				String key = foundName + "|" + foundAuthor;
+				if (id.length()>0 && sameName(foundName, name) && !seen.contains(key)) { 
+					seen.add(key);
+					result.add(new String[] { id, foundName, foundAuthor });
+				}
+			}
+		}
+		return result;
+	}
+
+	/**
+	 * Look up a name in IPNI by its identifier.
+	 * 
+	 * @param ipniId an IPNI name identifier, e.g. 295763-1
+	 * @return the IPNI record, or null if IPNI has no name with this identifier.
+	 * @throws CurationException if IPNI can not be reached or its response not read.
+	 */
+	public static JSONObject lookupIPNIName(String ipniId) throws CurationException { 
+		String id = ipniId.startsWith(ipniLSIDPrefix) ? ipniId.substring(ipniLSIDPrefix.length()) : ipniId;
+		return getJSON(IPNI_API_URL + "n/" + URLEncoder.encode(id, StandardCharsets.UTF_8));
+	}
+
+	private static JSONObject getJSON(String url) throws CurationException { 
+		HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+				.header("Accept", "application/json")
+				.header("User-Agent", USER_AGENT)
+				.timeout(Duration.ofSeconds(30))
+				.GET().build();
+		try { 
+			HttpResponse<String> response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			if (response.statusCode()==404) { 
+				return null;
+			}
+			if (response.statusCode()!=200) { 
+				throw new CurationException("IPNI returned HTTP status " + response.statusCode() + " for " + url);
+			}
+			Object parsed = new JSONParser().parse(response.body());
+			if (!(parsed instanceof JSONObject)) { 
+				throw new CurationException("Unexpected response from IPNI for " + url);
+			}
+			return (JSONObject) parsed;
+		} catch (IOException | ParseException e) { 
+			throw new CurationException("Unable to query IPNI: " + e.getMessage());
+		} catch (InterruptedException e) { 
+			Thread.currentThread().interrupt();
+			throw new CurationException("Interrupted while querying IPNI");
+		}
+	}
+
+	private static String stringValue(Object value) { 
+		return value==null ? "" : value.toString().trim();
+	}
+
+	/**
+	 * Compare two scientific names ignoring case and spacing, and ignoring the rank marker of an
+	 * infraspecific name if either name lacks one (Quercus alba latiloba matches Quercus alba var. latiloba).
+	 */
+	static boolean sameName(String aName, String anotherName) { 
+		String a = aName.trim().replaceAll("\\s+", " ").toLowerCase();
+		String b = anotherName.trim().replaceAll("\\s+", " ").toLowerCase();
+		if (a.equals(b)) { 
+			return true;
+		}
+		return a.replaceAll(RANK_MARKERS, " ").trim().equals(b.replaceAll(RANK_MARKERS, " ").trim());
+	}
+
+	/**
+	 * Failover: the IPNI names held by the Global Names verifier that match a scientific name exactly.
+	 */
+	private List<String[]> searchIPNIThroughGlobalNames(String taxon) throws CurationException { 
+		List<String[]> result = new ArrayList<String[]>();
+		List<Integer> sources = new ArrayList<Integer>();
+		sources.add(GNISupportingService.DATA_SOURCE_IPNI);
+		Iterator<GNISupportingService.Verification> i = GNISupportingService.verify(taxon, sources, true).iterator();
+		while (i.hasNext()) { 
+			GNISupportingService.Verification match = i.next();
+			if (match.isExact()) { 
+				result.add(new String[] { ipniIdOf(match), match.getMatchedCanonical(), match.getMatchedAuthorship() });
 			}
 		}
 		return result;
@@ -243,7 +393,7 @@ public class IPNIService extends SciNameServiceParent {
 	 * @param taxon the scientific name
 	 * @param author the authorship
 	 * @return the IPNI identifier of the name, or null if none matches exactly
-	 * @throws CurationException if unable to connect with the Global Names verifier.
+	 * @throws CurationException if unable to connect with either IPNI or the Global Names verifier.
 	 */
 	public String simplePlantNameSearch(String taxon, String author) throws CurationException {
 		Iterator<NameUsage> i = plantNameSearch(taxon, author).iterator();
@@ -371,7 +521,6 @@ public class IPNIService extends SciNameServiceParent {
 							addToComment("Found a name " + resolvedScientificName + " " + resolvedScientificNameAuthorship +" which matches the canonical form of the searched scientific name in IPNI (found by the Global Names verifier), but failed to find this name with its authorship.");
 						}else{
 							//correct the wrong scientific name or author by searching in both IPNI and GNI
-							IPNIlsid = constructIPNILSID(id); 
 							addToComment("Updated the scientific name (including authorship) with a name from IPNI found by the Global Names verifier with a match on the canonical form of the original name.  This is likely to represent an alternative form of the authorship than the authorship provided.");
 							setCurationStatus(CurationComment.CURATED);
 							source = "IPNI/Global Names Verifier";
