@@ -18,6 +18,14 @@
 package org.filteredpush.kuration.services.sciname;
 
 import java.io.IOException;
+import java.io.StringReader;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -26,6 +34,17 @@ import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.filteredpush.kuration.util.CurationComment;
 import org.filteredpush.kuration.util.CurationException;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
+import org.w3c.dom.NodeList;
+import org.xml.sax.InputSource;
+import org.xml.sax.SAXException;
+
+import javax.xml.XMLConstants;
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.ParserConfigurationException;
 
 import edu.harvard.mcz.nametools.AuthorNameComparator;
 import edu.harvard.mcz.nametools.ICNafpAuthorNameComparator;
@@ -33,8 +52,9 @@ import edu.harvard.mcz.nametools.NameComparison;
 import edu.harvard.mcz.nametools.NameUsage;
 
 /**
- * Provides support for scientific name validation against Index Fungorum, through the Global Names
- * verifier, which holds the Index Fungorum names (as its data source
+ * Provides support for scientific name validation against Index Fungorum, through the Index Fungorum
+ * web service ({@value #INDEX_FUNGORUM_URL}, queried with HTTP GET), with a failover to the
+ * Index Fungorum names held by the Global Names verifier (its data source
  * {@link GNISupportingService#DATA_SOURCE_INDEX_FUNGORUM}).
  *
  * @author mole
@@ -46,10 +66,23 @@ public class IndexFungorumService extends SciNameServiceParent  {
 
 	private static final String LSID_PREFIX = "urn:lsid:indexfungorum.org:names:";
 
+	/** The Index Fungorum web service. */
+	public static final String INDEX_FUNGORUM_URL = "https://www.indexfungorum.org/ixfwebservice/fungus.asmx/";
+
+	private static final String USER_AGENT = "FP-KurationServices/2.0 (+https://github.com/FilteredPush/FP-KurationServices)";
+
+	private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
+			.connectTimeout(Duration.ofSeconds(20))
+			.followRedirects(HttpClient.Redirect.NORMAL)
+			.build();
+
+	/** The most records to request from a name search, which matches names starting with the search text. */
+	private static final int MAX_RECORDS = 200;
+
 	protected AuthorNameComparator authorNameComparator;
 
 	/**
-	 * @throws IOException if the Global Names verifier can not be reached.
+	 * @throws IOException if neither Index Fungorum nor the Global Names verifier can be reached.
 	 */
 	public IndexFungorumService() throws IOException {
 		super();
@@ -63,16 +96,103 @@ public class IndexFungorumService extends SciNameServiceParent  {
 	}
 
 	/**
-	 * Check that the Global Names verifier can be reached.
+	 * Check that Index Fungorum, or failing that the Global Names verifier, can be reached.
 	 *
-	 * @throws IOException if it can not.
+	 * @throws IOException if neither can.
 	 */
 	protected void test() throws IOException {
 		try {
-			GNISupportingService.getGNIDataSourceID("Index Fungorum");
+			Document response = getXML(INDEX_FUNGORUM_URL + "IsAlive");
+			if (!"true".equalsIgnoreCase(response.getDocumentElement().getTextContent().trim())) {
+				throw new CurationException("Index Fungorum reports that it is not alive.");
+			}
 		} catch (CurationException e) {
-			throw new IOException(e.getMessage());
+			logger.warn(e.getMessage());
+			try {
+				GNISupportingService.getGNIDataSourceID("Index Fungorum");
+			} catch (CurationException e1) {
+				throw new IOException(e.getMessage() + " " + e1.getMessage());
+			}
 		}
+	}
+
+	/**
+	 * Search the Index Fungorum web service for the names that are exactly a scientific name.
+	 *
+	 * @param taxonName the scientific name, without authorship
+	 * @return a list of {record number, name, authorship, current name} for each name found, in the
+	 *   order Index Fungorum returned them; the current name is empty if Index Fungorum gives none.
+	 * @throws CurationException if Index Fungorum can not be reached or its response not read.
+	 */
+	public static List<String[]> searchIndexFungorum(String taxonName) throws CurationException {
+		String name = taxonName.trim().replaceAll("\\s+", " ");
+		String url = INDEX_FUNGORUM_URL + "NameSearch?SearchText=" + URLEncoder.encode(name, StandardCharsets.UTF_8)
+				+ "&AnywhereInText=false&MaxNumber=" + MAX_RECORDS;
+		Document response = getXML(url);
+		List<String[]> result = new ArrayList<String[]>();
+		NodeList records = response.getElementsByTagName("IndexFungorum");
+		for (int i = 0; i < records.getLength(); i++) {
+			Element record = (Element) records.item(i);
+			String foundName = textOf(record, "NAME_x0020_OF_x0020_FUNGUS");
+			String recordNumber = textOf(record, "RECORD_x0020_NUMBER");
+			if (foundName.equals(name) && recordNumber.length() > 0) {
+				result.add(new String[] { recordNumber, foundName, textOf(record, "AUTHORS"), textOf(record, "CURRENT_x0020_NAME") });
+			}
+		}
+		return result;
+	}
+
+	private static String textOf(Element element, String childName) {
+		NodeList children = element.getElementsByTagName(childName);
+		if (children.getLength() == 0) {
+			return "";
+		}
+		Node child = children.item(0);
+		return child.getTextContent() == null ? "" : child.getTextContent().trim();
+	}
+
+	private static Document getXML(String url) throws CurationException {
+		HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+				.header("Accept", "text/xml")
+				.header("User-Agent", USER_AGENT)
+				.timeout(Duration.ofSeconds(30))
+				.GET().build();
+		try {
+			HttpResponse<String> response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			if (response.statusCode() != 200) {
+				throw new CurationException("Index Fungorum returned HTTP status " + response.statusCode() + " for " + url);
+			}
+			DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+			factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+			factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+			factory.setExpandEntityReferences(false);
+			DocumentBuilder builder = factory.newDocumentBuilder();
+			return builder.parse(new InputSource(new StringReader(response.body())));
+		} catch (IOException | SAXException | ParserConfigurationException e) {
+			throw new CurationException("Unable to query Index Fungorum: " + e.getMessage());
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			throw new CurationException("Interrupted while querying Index Fungorum");
+		}
+	}
+
+	/**
+	 * Failover: the Index Fungorum names held by the Global Names verifier that are exactly a scientific name,
+	 * in the form returned by {@link #searchIndexFungorum(String)}.
+	 */
+	private static List<String[]> searchIndexFungorumThroughGlobalNames(String taxonName) throws CurationException {
+		List<String[]> result = new ArrayList<String[]>();
+		List<Integer> sources = new ArrayList<Integer>();
+		sources.add(GNISupportingService.DATA_SOURCE_INDEX_FUNGORUM);
+		Iterator<GNISupportingService.Verification> i = GNISupportingService.verify(taxonName, sources, true).iterator();
+		while (i.hasNext()) {
+			GNISupportingService.Verification match = i.next();
+			if (match.isExact() && match.getMatchedCanonical().equals(taxonName)) {
+				String current = match.isSynonym() ? match.getCurrentCanonical() : match.getMatchedCanonical();
+				result.add(new String[] { match.getRecordId(), match.getMatchedCanonical(), withoutTrailingYear(match.getMatchedAuthorship()), current });
+			}
+		}
+		return result;
 	}
 
 	@Override
@@ -100,16 +220,21 @@ public class IndexFungorumService extends SciNameServiceParent  {
 		addToServiceName("IndexFungorum");
 		String taxonName = toCheck.getOriginalScientificName();
 		try {
-			List<Integer> sources = new ArrayList<Integer>();
-			sources.add(GNISupportingService.DATA_SOURCE_INDEX_FUNGORUM);
-			List<GNISupportingService.Verification> matches = GNISupportingService.verify(taxonName, sources, true);
-			Iterator<GNISupportingService.Verification> i = matches.iterator();
+			List<String[]> matches;
+			try {
+				matches = searchIndexFungorum(taxonName);
+			} catch (CurationException e) {
+				logger.warn("Index Fungorum unavailable, failing over to the Global Names verifier: " + e.getMessage());
+				addToComment("Index Fungorum could not be reached (" + e.getMessage() + "), checked the Index Fungorum names held by the Global Names verifier.");
+				matches = searchIndexFungorumThroughGlobalNames(taxonName);
+			}
+			Iterator<String[]> i = matches.iterator();
 			while (i.hasNext() && !result) {
-				GNISupportingService.Verification match = i.next();
-				String name = match.getMatchedCanonical();
-				if (match.isExact() && name.equals(taxonName)) {
-					String authorship = withoutTrailingYear(match.getMatchedAuthorship());
-					String recnum = match.getRecordId();
+				String[] match = i.next();
+				if (match[1].equals(taxonName)) {
+					String authorship = match[2];
+					String recnum = match[0];
+					String currentName = match[3];
 					String lsid = LSID_PREFIX + recnum;
 					logger.debug("\"" + taxonName + "\", \"" + lsid +  "\"");
 					double similarity = 0d;
@@ -134,7 +259,10 @@ public class IndexFungorumService extends SciNameServiceParent  {
 						}
 						validatedNameUsage.setGuid(lsid);
 						validatedNameUsage.setAuthorship(authorship);
-						validatedNameUsage.setTaxonomicStatus(match.getTaxonomicStatus());
+						if (currentName.length() > 0) {
+							validatedNameUsage.setTaxonomicStatus(currentName.equals(taxonName) ? "accepted" : "synonym");
+							validatedNameUsage.setAcceptedName(currentName);
+						}
 						validatedNameUsage.setMatchDescription(matchDescription);
 						validatedNameUsage.setAuthorshipStringEditDistance(similarity);
 						validatedNameUsage.setInputDbPK(toCheck.getInputDbPK());
@@ -152,7 +280,7 @@ public class IndexFungorumService extends SciNameServiceParent  {
 			}
 		} catch (CurationException e) {
 			logger.error(e.getMessage(),e);
-			addToComment("Unable to search IndexFungorum through the Global Names verifier: " + e.getMessage());
+			addToComment("Unable to search IndexFungorum: " + e.getMessage());
 		}
 		if (!result) {
 			addToComment("No match found in IndexFungorum.");
