@@ -10,11 +10,11 @@ import java.util.List;
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
-import org.apache.noggit.JSONParser.ParseException;
-import org.dom4j.Document;
-
-import edu.tulane.museum.www.webservices.Georef_Result;
-import edu.tulane.museum.www.webservices.Georef_Result_Set;
+import org.filteredpush.qc.georeference.util.GEOUtil;
+import org.json.simple.JSONArray;
+import org.json.simple.JSONObject;
+import org.json.simple.parser.JSONParser;
+import org.json.simple.parser.ParseException;
 
 /**
  * Representation of a single georeference assertion as made by GeoLocate's service.
@@ -52,43 +52,68 @@ public class GeolocationResult implements Serializable {
 		this.coordinateUncertainty = coordinateUncertainty;
 	}
 	
-	public static List<GeolocationResult> constructFromXML(Document geolocateXmlResult) { 
-		ArrayList<GeolocationResult> result = new ArrayList<GeolocationResult>();
-		
-		return result;
-	}
-	
-	public static List<GeolocationResult> constructFromGeolocateResultSet(Georef_Result_Set results) { 
+	/**
+	 * Construct a list of georeferences from the GeoJSON response of the GeoLocate web service
+	 * (glcwrap.aspx with fmt=geojson), keeping only results with a score above {@link #MIN_SCORE_THRESHOLD}.
+	 * 
+	 * @param geoJson the response of the GeoLocate service
+	 * @return a list of the georeferences, empty if there are none
+	 * @throws ParseException if the response is not JSON
+	 */
+	public static List<GeolocationResult> constructFromGeoJSON(String geoJson) throws ParseException { 
 		ArrayList<GeolocationResult> resultList = new ArrayList<GeolocationResult>();
-		if (results !=null && results.getNumResults()>0) {
-		    int numResults = results.getNumResults(); 
-			for (int i=0; i<numResults; i++) { 
-			   Georef_Result row = results.getResultSet(i);
-			   if (row.getScore()>MIN_SCORE_THRESHOLD) { 
-				   int uncertainty = 0;
-				   try { 
-					   if (row.getUncertaintyRadiusMeters()!=null && !row.getUncertaintyRadiusMeters().equals("Unavailable")) { 
-					      uncertainty = Integer.parseInt(row.getUncertaintyRadiusMeters());
-					   }
-				   } catch (NumberFormatException ex) {  
-					   logger.debug(ex.getMessage());
-				   } catch (ParseException e) { 
-					   logger.debug(e.getMessage());
-				   }
-				   GeolocationResult result = new GeolocationResult(
-						   row.getWGS84Coordinate().getLatitude(),
-						   row.getWGS84Coordinate().getLongitude(),
-						   uncertainty,
-						   row.getScore(),
-						   row.getParsePattern()
-						   );
-				   resultList.add(result);
-			   }
+		if (geoJson==null || geoJson.trim().length()==0) { 
+			return resultList;
+		}
+		Object parsed = new JSONParser().parse(geoJson);
+		if (!(parsed instanceof JSONObject)) { 
+			return resultList;
+		}
+		Object features = ((JSONObject)parsed).get("features");
+		if (!(features instanceof JSONArray)) { 
+			return resultList;
+		}
+		Iterator<?> i = ((JSONArray)features).iterator();
+		while (i.hasNext()) { 
+			JSONObject feature = (JSONObject) i.next();
+			JSONObject geometry = (JSONObject) feature.get("geometry");
+			JSONObject properties = (JSONObject) feature.get("properties");
+			if (geometry==null || properties==null) { 
+				continue;
+			}
+			JSONArray coordinates = (JSONArray) geometry.get("coordinates");
+			int score = asInt(properties.get("score"));
+			if (coordinates!=null && coordinates.size()>1 && score>MIN_SCORE_THRESHOLD) { 
+				// GeoJSON coordinates are longitude, latitude
+				double longitude = ((Number)coordinates.get(0)).doubleValue();
+				double latitude = ((Number)coordinates.get(1)).doubleValue();
+				int uncertainty = asInt(properties.get("uncertaintyRadiusMeters"));
+				Object parsePattern = properties.get("parsePattern");
+				resultList.add(new GeolocationResult(latitude, longitude, uncertainty, score, 
+						parsePattern==null ? "" : parsePattern.toString()));
 			}
 		}
 		return resultList;
 	}
-	
+
+	/**
+	 * @return the integer value of a number or of a string that holds one, otherwise 0
+	 *   (GeoLocate reports some unknown values as "Unavailable").
+	 */
+	private static int asInt(Object value) { 
+		if (value instanceof Number) { 
+			return ((Number)value).intValue();
+		}
+		if (value!=null) { 
+			try { 
+				return Integer.parseInt(value.toString().trim());
+			} catch (NumberFormatException e) { 
+				logger.debug(e.getMessage());
+			}
+		}
+		return 0;
+	}
+
 	public static boolean isLocationNearAResult(double latitude, double longitude, List<GeolocationResult> toCompare, int thresholdDistanceMeters) {
 		boolean result = false;
 		if (toCompare!=null && toCompare.size()>0) { 

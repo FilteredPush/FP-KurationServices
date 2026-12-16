@@ -1,12 +1,8 @@
 package org.filteredpush.kuration.util;
 
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.Map;
 
-import org.gbif.dwc.record.DarwinCoreRecord;
-import org.gbif.dwc.record.StarRecord;
-import org.gbif.dwc.terms.Term;
 
 /**
  * Created with IntelliJ IDEA.
@@ -61,24 +57,6 @@ public class SpecimenRecord extends HashMap<String,String> {
         super();
     }
 
-    /**
-     * Create a SpecimenRecord instance from the core of a StarRecord.
-     * 
-     * @param dwcrecord from which to extract a map of core term names and values.
-     */
-    public SpecimenRecord(StarRecord dwcrecord) { 
-    	super();
-    	Iterator<Term> i = dwcrecord.core().terms().iterator();
-    	while (i.hasNext()) { 
-    		Term t = i.next();
-    		if (dwcrecord.core().value(t)==null) { 
-    		    this.put(t.simpleName(), "");
-    		} else {
-    		     this.put(t.simpleName(), dwcrecord.core().value(t));
-    		}
-    	}
-    }
-    
     public SpecimenRecord(Map<? extends String, ? extends String> map) {
         super(map);
     }

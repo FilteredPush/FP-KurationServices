@@ -32,7 +32,7 @@ import java.util.TreeSet;
 import org.filteredpush.kuration.interfaces.ICollectingEventIdentificationService;
 import org.filteredpush.kuration.util.CurationComment;
 import org.filteredpush.kuration.util.CurationException;
-import org.filteredpush.kuration.util.GEOUtil;
+import org.filteredpush.qc.georeference.util.GEOUtil;
 import org.filteredpush.kuration.util.SpecimenRecord;
 import org.filteredpush.kuration.util.SpecimenRecordTypeConf;
 import org.kurator.akka.data.CurationStep;

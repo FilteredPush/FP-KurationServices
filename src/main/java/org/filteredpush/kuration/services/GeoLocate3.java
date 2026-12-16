@@ -2,53 +2,35 @@ package org.filteredpush.kuration.services;
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
-import org.apache.http.client.ClientProtocolException;
-import org.dom4j.Document;
-import org.dom4j.DocumentException;
-import org.dom4j.Node;
-import org.dom4j.io.SAXReader;
 import org.filteredpush.kuration.interfaces.IGeoRefValidationService;
 import org.filteredpush.kuration.util.Cache;
 import org.filteredpush.kuration.util.CacheValue;
 import org.filteredpush.kuration.util.CurationComment;
 import org.filteredpush.kuration.util.CurationException;
-import org.filteredpush.kuration.util.GEOUtil;
 import org.filteredpush.kuration.util.GeoRefCacheValue;
 import org.filteredpush.kuration.util.GeolocationAlternative;
 import org.filteredpush.kuration.util.GeolocationResult;
+import org.filteredpush.qc.georeference.util.GEOUtil;
+import org.json.simple.parser.ParseException;
 import org.kurator.akka.data.CurationStep;
-import org.nocrala.tools.gis.data.esri.shapefile.ShapeFileReader;
-import org.nocrala.tools.gis.data.esri.shapefile.ValidationPreferences;
-import org.nocrala.tools.gis.data.esri.shapefile.exception.InvalidShapeFileException;
-import org.nocrala.tools.gis.data.esri.shapefile.shape.AbstractShape;
-import org.nocrala.tools.gis.data.esri.shapefile.shape.PointData;
-import org.nocrala.tools.gis.data.esri.shapefile.shape.shapes.PolygonShape;
 
-import edu.tulane.museum.www.webservices.GeolocatesvcSoapProxy;
-import edu.tulane.museum.www.webservices.Georef_Result;
-import edu.tulane.museum.www.webservices.Georef_Result_Set;
-
-import java.awt.geom.Path2D;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.Reader;
-import java.io.StringReader;
-import java.io.UnsupportedEncodingException;
-import java.net.URL;
-import java.net.URLConnection;
-import java.rmi.RemoteException;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
-import java.util.Set;
 import java.util.Vector;
 
 public class GeoLocate3 extends BaseCurationService implements IGeoRefValidationService {
@@ -69,11 +51,13 @@ public class GeoLocate3 extends BaseCurationService implements IGeoRefValidation
 	private Vector<String> newFoundCoordinates;
 	private static final String ColumnDelimiterInCacheFile = "\t";
 	
-	private final String url = "http://www.geo-locate.org/webservices/geolocatesvc/geolocatesvc.asmx/Georef2?";
-	//private final String url = "http://www.museum.tulane.edu/webservices/geolocatesvc/geolocatesvc.asmx/Georef2?";
-    //private final String url = "http://lore.genomecenter.ucdavis.edu/cache/geolocate.php";
-	//private final String defaultNameSpace = "http://www.museum.tulane.edu/webservices/";    
-	private final String defaultNameSpace = "http://www.geo-locate.org/webservices/";    
+	/** The GeoLocate web service, glcwrap, which returns GeoJSON. */
+	public static final String GEOLOCATE_URL = "https://www.geo-locate.org/webservices/geolocatesvcv2/glcwrap.aspx";
+	private static final Duration TIMEOUT = Duration.ofSeconds(60);
+	private static final HttpClient httpClient = HttpClient.newBuilder()
+			.connectTimeout(TIMEOUT)
+			.followRedirects(HttpClient.Redirect.NORMAL)
+			.build();
 	
 	/*
 	 * If latitude or longitude is null, it means such information is missing in the original records
@@ -110,7 +94,7 @@ public class GeoLocate3 extends BaseCurationService implements IGeoRefValidation
             //System.out.println("geocount = " + count++);
             //System.out.println("key = " + key);
         } else {
-        	// Look up locality in Tulane's GeoLocate service
+        	// Look up locality in the GeoLocate service
             try {
         	    potentialMatches = queryGeoLocateMulti(country, stateProvince, county, locality, latitude, longitude);
             } catch (CurationException e) {
@@ -249,15 +233,6 @@ public class GeoLocate3 extends BaseCurationService implements IGeoRefValidation
             }
 
             // (4) Is locality marine? 
-            Set<Path2D> setPolygon = null;
-            try {
-            	setPolygon = ReadLandData();
-            	//System.out.println("read data");
-            } catch (IOException e) {
-            	logger.error(e.getMessage());
-            } catch (InvalidShapeFileException e) {
-            	logger.error(e.getMessage());
-            }
             boolean isMarine = false;
             if ((country==null||country.length()==0) && (stateProvince==null||stateProvince.length()==0) && (county==null||county.length()==0)) {
             	addToComment("No country, state/province, or county provided, guessing that this is a marine locality. ");
@@ -275,7 +250,7 @@ public class GeoLocate3 extends BaseCurationService implements IGeoRefValidation
             	    addToComment("A country, state/province, or county was provided but no water body, guessing that this is a non-marine locality. ");
             	}
             }
-            if (!GEOUtil.isInPolygon(setPolygon, originalLong, originalLat, isMarine)) {
+            if (!GEOUtil.isOnLand(originalLong, originalLat, isMarine)) {
             	if (isMarine) { 
             		addToComment("Coordinate is on land for a supposedly marine locality.");
             		flagError = true;
@@ -555,48 +530,6 @@ public class GeoLocate3 extends BaseCurationService implements IGeoRefValidation
     }
     */
 
-    public Set<Path2D> ReadLandData() throws IOException, InvalidShapeFileException {
-
-        InputStream is = GeoLocate3.class.getResourceAsStream("/org.filteredpush.kuration.services/ne_10m_land.shp");
-        //FileInputStream is = null;
-        //is = new FileInputStream("/etc/filteredpush/descriptors/ne_10m_land.shp");
-
-        ValidationPreferences prefs = new ValidationPreferences();
-        prefs.setMaxNumberOfPointsPerShape(420000);
-        ShapeFileReader reader = null;
-        reader = new ShapeFileReader(is, prefs);
-
-        Set<Path2D> polygonSet = new HashSet<Path2D>();
-
-        AbstractShape shape;
-        while ((shape = reader.next()) != null) {
-
-            PolygonShape aPolygon = (PolygonShape) shape;
-
-            //System.out.println("content: " + aPolygon.toString());
-            //System.out.println("I read a Polygon with "
-            //    + aPolygon.getNumberOfParts() + " parts and "
-            //    + aPolygon.getNumberOfPoints() + " points. "
-            //     + aPolygon.getShapeType());
-
-            for (int i = 0; i < aPolygon.getNumberOfParts(); i++) {
-                PointData[] points = aPolygon.getPointsOfPart(i);
-                //System.out.println("- part " + i + " has " + points.length + " points");
-
-                Path2D polygon = new Path2D.Double();
-                for (int j = 0; j < points.length; j++) {
-                    if (j==0) polygon.moveTo(points[j].getX(), points[j].getY());
-                    else polygon.lineTo(points[j].getX(), points[j].getY());
-                    //System.out.println("- point " + i + " has " + points[j].getX() + " and " + points[j].getY());
-                }
-                polygonSet.add(polygon);
-            }
-        }
-        is.close();
-        return polygonSet;
-    }
-       
-
     /**
      * Given country, stateProvince, county/Shire, and locality strings, return all matches found by geolocate for
      * that location.
@@ -615,11 +548,6 @@ public class GeoLocate3 extends BaseCurationService implements IGeoRefValidation
         long starttime = System.currentTimeMillis();
         List<GeolocationResult> result = new ArrayList<GeolocationResult>();
         
-        GeolocatesvcSoapProxy geolocateService = new GeolocatesvcSoapProxy();
-        
-        // Test page for georef2 at: http://www.museum.tulane.edu/webservices/geolocatesvcv2/geolocatesvc.asmx?op=Georef2
-        // now moved to: http://www.geo-locate.org/webservices/geolocatesvcv2/geolocatesvc.asmx?op=Georef2
-        
         boolean hwyX = false;   // look for road/river crossing
         if (locality!=null && locality.toLowerCase().matches("bridge")) { 
         	hwyX = true;
@@ -628,170 +556,65 @@ public class GeoLocate3 extends BaseCurationService implements IGeoRefValidation
         if (locality!=null && locality.toLowerCase().matches("(lake|pond|sea|ocean)")) { 
         	findWaterbody = true;
         }
-        boolean restrictToLowestAdm = true;  
-        boolean doUncert = true;  // include uncertainty radius in results
-        boolean doPoly = false;   // include error polygon in results
-        boolean displacePoly = false;  // displace error polygon in results
-        boolean polyAsLinkID = false;
-        int languageKey = 0;  // 0=english; 1=spanish
         
-        Georef_Result_Set results;
+        StringBuilder query = new StringBuilder(GEOLOCATE_URL).append("?fmt=geojson");
+        appendParameter(query, "country", country);
+        appendParameter(query, "state", stateProvince);
+        appendParameter(query, "county", county);
+        appendParameter(query, "locality", locality);
+        appendParameter(query, "hwyx", Boolean.toString(hwyX));
+        appendParameter(query, "enableH2O", Boolean.toString(findWaterbody));
+        appendParameter(query, "doUncert", "true");    // include uncertainty radius in results
+        appendParameter(query, "doPoly", "false");     // don't include error polygon in results
+        appendParameter(query, "displacePoly", "false");
+        appendParameter(query, "languageKey", "0");    // 0=english; 1=spanish
+        
+        HttpRequest request = HttpRequest.newBuilder(URI.create(query.toString()))
+        		.timeout(TIMEOUT)
+        		.header("User-Agent", "FP-KurationServices/2.0 (+https://github.com/FilteredPush/FP-KurationServices)")
+        		.GET().build();
 		try {
-			results = geolocateService.georef2(country, stateProvince, county, locality, hwyX, findWaterbody, restrictToLowestAdm, doUncert, doPoly, displacePoly, polyAsLinkID, languageKey);
-            int numResults = results.getNumResults();
-            addToComment(" found " + numResults + " possible georeferences with Geolocate engine:" + results.getEngineVersion());
-            for (int i=0; i<numResults; i++) { 
-            	Georef_Result res = results.getResultSet(i);
+			HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			if (response.statusCode()!=200) { 
+				throw new CurationException("GeoLocate service returned HTTP status " + response.statusCode());
+			}
+			result = GeolocationResult.constructFromGeoJSON(response.body());
+            addToComment(" found " + result.size() + " possible georeferences with GeoLocate");
+            Iterator<GeolocationResult> i = result.iterator();
+            while (i.hasNext()) { 
+            	GeolocationResult res = i.next();
             	try {
             	   double lat2 = Double.parseDouble(latitude);
             	   double lon2 = Double.parseDouble(longitude);
-              	   long distance = GEOUtil.calcDistanceHaversineMeters(res.getWGS84Coordinate().getLatitude(), res.getWGS84Coordinate().getLongitude(), lat2, lon2)/100;
-            	   addToComment(res.getParsePattern() + " score:" + res.getScore() + " "+ res.getWGS84Coordinate().getLatitude() + " " + res.getWGS84Coordinate().getLongitude() + " km:" + distance);
-            	} catch (NumberFormatException e) {             	
-            	   addToComment(res.getParsePattern() + " score:" + res.getScore() + " "+ res.getWGS84Coordinate().getLatitude() + " " + res.getWGS84Coordinate().getLongitude());
+              	   long distance = GEOUtil.calcDistanceHaversineMeters(res.getLatitude(), res.getLongitude(), lat2, lon2)/1000;
+            	   addToComment(res.getParseString() + " score:" + res.getConfidence() + " "+ res.getLatitude() + " " + res.getLongitude() + " km:" + distance);
+            	} catch (NumberFormatException | NullPointerException e) {             	
+            	   addToComment(res.getParseString() + " score:" + res.getConfidence() + " "+ res.getLatitude() + " " + res.getLongitude());
             	}
             }
-            result = GeolocationResult.constructFromGeolocateResultSet(results);
-		} catch (RemoteException e) {
+		} catch (IOException e) {
 			logger.debug(e.getMessage());
-			addToComment(e.getMessage());
+			throw new CurationException("GeoLocate3 failed to access the GeoLocate service: " + e.getMessage());
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			throw new CurationException("GeoLocate3 was interrupted waiting for the GeoLocate service: " + e.getMessage());
+		} catch (ParseException e) {
+			throw new CurationException("GeoLocate3 failed to read the response of the GeoLocate service: " + e.getMessage());
 		}
         
         List l = new LinkedList();
         l.add(this.getClass().getSimpleName());
         l.add(starttime);
         l.add(System.currentTimeMillis());
-        l.add("POST");
+        l.add("GET");
         log.add(l);		
 		return result;
 	}
 	
-    /**
-     * Run a locality string, country, state/province, county/parish/shire against GeoLocate, return the
-     * latitude and longitude of the single best match.
-     * 
-     * @param country in which the locality is contained
-     * @param stateProvince in which the locality is contained
-     * @param county in which the locality is contained
-     * @param locality string for georeferencing by GeoLocate
-     * 
-     * @return a vector of doubles where result[0] is the latitude and result[1] is the longitude for the 
-     * single best match found by the GeoLocate web service.
-     * 
-     * @throws CurationException
-     */
-	@Deprecated 
-	private Vector<Double> queryGeoLocateBest(String country, String stateProvince, String county, String locality) throws CurationException {
-        addToServiceName("GeoLocate");
-        long starttime = System.currentTimeMillis();
-        
-        Document document = getXmlFromGeolocate(country, stateProvince, county, locality);
-
-        Node latitudeNode = document.selectSingleNode("/geo:Georef_Result_Set/geo:ResultSet[1]/geo:WGS84Coordinate/geo:Latitude");
-        Node longitudeNode = document.selectSingleNode("/geo:Georef_Result_Set/geo:ResultSet[1]/geo:WGS84Coordinate/geo:Longitude");
-		    
-        if(latitudeNode == null || longitudeNode == null){
-            //can't find the coordinates in the first result set which has the highest confidence
-            List l = new LinkedList();
-            l.add(this.getClass().getSimpleName());
-            l.add(starttime);
-            l.add(System.currentTimeMillis());
-            l.add("POST");
-            log.add(l);
-            return null;
-        }
-
-        Vector<Double> coordinatesInfo = new Vector<Double>();
-        coordinatesInfo.add(Double.valueOf(latitudeNode.getText()));
-        coordinatesInfo.add(Double.valueOf(longitudeNode.getText()));
-        List l = new LinkedList();
-        l.add(this.getClass().getSimpleName());
-        l.add(starttime);
-        l.add(System.currentTimeMillis());
-        l.add("POST");
-        log.add(l);
-        return coordinatesInfo;
-	}
-
-	@Deprecated 
-	private Document getXmlFromGeolocate(String country, String stateProvince, String county, String locality) throws CurationException { 
-        Reader stream = null;
-        Document document = null;
-
-        StringBuilder loc = new StringBuilder();
-        if(country == null) {  
-        	addToComment("country is missing in the orignial record"); 
-        } else {
-        	loc.append(country);
-        } 
-        if(stateProvince == null) { 
-        	addToComment("stateProvince is missing in the orignial record"); 
-        } else { 
-        	loc.append(", ").append(stateProvince);
-        }
-        if(county == null) { 
-        	addToComment("county is missing in the orignial record"); 
-        } else {
-        	loc.append(", ").append(stateProvince);
-        }
-        if(locality == null) { 
-        	addToComment("locality is missing in the orignial record, using ("+ loc.toString() +")");
-        	locality = loc.toString();
-        }
-
-        List<String> skey = new ArrayList<String>(5);
-        skey.add(country);
-        skey.add(stateProvince);
-        skey.add(county);
-        skey.add(locality);
-        if (useCache && cache != null && cache.lookup(skey) != null) {
-            String x = cache.lookup(skey);
-            stream = new StringReader(x);
-        } else {
-            try{
-                //temp switch to plain url
-
-                String urlString = url +  "country=" + country + "&state=" + stateProvince + "&county=" + county +
-                         "&LocalityString=" + locality + "&FindWaterbody=False&HwyX=False";
-                //URL url2 = new URL("http://www.museum.tulane.edu/webservices/geolocatesvc/geolocatesvc.asmx/Georef2?country=USA&state=california&county=yolo&LocalityString=%22I80%22&hwyx=false&FindWaterbody=false");
-                urlString = urlString.replace(" ", "%20");
-                //System.out.println("urlString = " + urlString);
-                URL url2 = new URL(urlString);
-
-                URLConnection connection = url2.openConnection();
-
-                BufferedReader br = new BufferedReader(new InputStreamReader(connection.getInputStream()));
-                StringBuilder sb = new StringBuilder();
-                while (br.ready()) {
-                    sb.append(br.readLine());
-                }
-                stream = new StringReader(sb.toString());
-                //httpPost.releaseConnection();
-
-                if (useCache && cache != null) {
-                    skey.add(sb.toString());
-                    cache.insert(skey);
-                }
-            } catch (ClientProtocolException e) {
-                throw new CurationException("GeoLocate3 failed to access GeoLocate service for A "+e.getMessage());
-            } catch (UnsupportedEncodingException e) {
-                throw new CurationException("GeoLocate3 failed to access GeoLocate service for B "+e.getMessage());
-            } catch (IOException e) {
-                throw new CurationException("GeoLocate3 failed to access GeoLocate service for C "+e.getMessage());
-            }
-        }
-
-        SAXReader reader = new SAXReader();
-        HashMap<String,String> map = new HashMap<String,String>();
-        map.put( "geo", defaultNameSpace);
-        reader.getDocumentFactory().setXPathNamespaceURIs(map);
-        try {
-            document = reader.read(stream);
-        } catch (DocumentException e) {
-            throw new CurationException("GeoLocate3 failed to get the coordinates information by parsing the response from GeoLocate service at: "+url+" for: "+e.getMessage());
-        }
-        
-        return document;
+	private static void appendParameter(StringBuilder query, String name, String value) { 
+		if (value!=null && value.trim().length()>0) { 
+			query.append("&").append(name).append("=").append(URLEncoder.encode(value.trim(), StandardCharsets.UTF_8));
+		}
 	}
 	
 }
