@@ -9,11 +9,43 @@ doi:10.5281/zenodo.3533267
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.3533267.svg)](https://doi.org/10.5281/zenodo.3533267)
 
 
+# Version 2.0.0
+
+Version 2.0.0 brings the library up to date: Java 17, current releases of its dependencies, and the
+current releases of the FilteredPush and Kurator libraries it builds on (kurator-ffdq 4, ffdq-api 3,
+event_date_qc 3.2, sci_name_qc 1.3, geo_ref_qc 2.2).  Services whose remote back ends are gone were removed,
+and the others moved to the current interfaces of their back ends.  It is not a drop-in replacement for 1.x:
+
+* Names are checked against the [Global Names verifier](https://verifier.globalnames.org/) (and parsed with the
+  Global Names parser) in place of the retired Global Names resolver and Global Names Index.  The IPNI and
+  Index Fungorum services look names up through the Global Names verifier; the Catalogue of Life service uses
+  the ChecklistBank API (through sci_name_qc), the WoRMS service the WoRMS REST API.  Without an authorship,
+  a name the Global Names verifier finds in more than one kingdom (a hemihomonym) is not resolved to one of them.
+* Names are parsed with the GBIF name parser 3.x.  The name tools in `edu.harvard.mcz.nametools` come from sci_name_qc.
+* GeoLocate is queried through its GeoJSON web service; the coastline, country and primary division
+  shapefiles and `GEOUtil` come from geo_ref_qc.
+* `DateValidator` returns ffdq-api `DQResponse` results, grouped by curation stage in a `DateFragment`.
+  For the BDQ Tests of the Event terms, see event_date_qc.
+* `InternalDateValidationService` uses java.time (and event_date_qc's `LocalDateInterval`) in place of Joda-Time,
+  and looks collectors up in the Harvard University Herbaria botanist database only.
+* `ExternalDateValidationService` is kept, but makes no assessment: the occurrence records it compared with
+  (MongoDB and Solr at the University of Florida) are gone.  Its class documentation describes what it did,
+  as a basis for rebuilding it.
+* Removed: `FPQuery`, `CountryLookup`,
+  `DegreeWithPrecision`, the local `GEOUtil` and nametools copies, `ZooBankNomenclaturalAct`, the SOAP client stubs
+  (GeoLocate, Index Fungorum, WoRMS), and the `SpecimenRecord(StarRecord)` constructor.
+
 # To Build
 
-    mvn clean install -DskipTests
+Requires Java 17 or later and Maven 3.9.
 
-Note: Tests are currently failing with errors if run with maven from the command line, but green bar for all tests if run from within Eclipse Kepler. 
+    mvn clean install
+
+Tests are separated into those that can be run offline (`*Test`, run by `mvn test` and `mvn package`) and
+those that need the remote services (`*IT`: GBIF, WoRMS, the Catalogue of Life through ChecklistBank, the
+Global Names verifier, GeoLocate, the Harvard University Herbaria botanist database), run in the
+integration-test phase of `mvn install` and `mvn deploy`.  Their expectations depend on the current content
+of those services.  To build offline, use `mvn install -DskipTests`.
 
 # Include using maven
 
@@ -22,19 +54,23 @@ Available in Maven Central.
     <dependency>
         <groupId>org.filteredpush</groupId>
         <artifactId>FP-KurationServices</artifactId>
-        <version>1.1.8</version>
+        <version>2.0.0</version>
     </dependency>
 
-# Developer deployment: 
+# Developer deployment
 
-To deploy a snapshot to the snapshotRepository:
+Releases and snapshots are published to Maven Central through the [Sonatype Central Portal](https://central.sonatype.com/),
+with the `central-publishing-maven-plugin`.  Deploying needs a Central Portal user token for the `org.filteredpush` namespace,
+in a `<server>` with the id `central` in `~/.m2/settings.xml`, and, for releases, a GPG key to sign the artifacts.
+
+To deploy a snapshot (the version in pom.xml ends in -SNAPSHOT) to https://central.sonatype.com/repository/maven-snapshots/:
 
     mvn clean deploy
 
-To deploy a new release to maven central, set the version in pom.xml to a non-snapshot version, then deploy with the release profile (which adds package signing and deployment to release staging:
+To deploy a release, set the version in pom.xml to a non-snapshot version, then deploy with the release profile,
+which adds signing and uploads the release to the Central Portal:
 
     mvn clean deploy -P release
 
-After this, you will need to login to the sonatype oss repository hosting nexus instance (https://oss.sonatype.org/index.html#welcome), find the staged release in the staging repositories, and perform the release.
-
-
+The upload is validated but not published automatically.  Log in to the Central Portal, check the deployment under
+[Deployments](https://central.sonatype.com/publishing/deployments), and publish it.
